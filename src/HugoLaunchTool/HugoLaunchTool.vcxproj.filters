@@ -1,0 +1,100 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<Project ToolsVersion="4.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <ItemGroup>
+    <Filter Include="源文件">
+      <UniqueIdentifier>{4FC737F1-C7A5-4376-A066-2A32D752A2FF}</UniqueIdentifier>
+      <Extensions>cpp;c;cc;cxx;c++;cppm;ixx;def;odl;idl;hpj;bat;asm;asmx</Extensions>
+    </Filter>
+    <Filter Include="头文件">
+      <UniqueIdentifier>{93995380-89BD-4b04-88EB-625FBE52EBFB}</UniqueIdentifier>
+      <Extensions>h;hh;hpp;hxx;h++;hm;inl;inc;ipp;xsd</Extensions>
+    </Filter>
+    <Filter Include="资源文件">
+      <UniqueIdentifier>{67DA6AB6-F800-4c08-8B7A-83BB121AAD01}</UniqueIdentifier>
+      <Extensions>rc;ico;cur;bmp;dlg;rc2;rct;bin;rgs;gif;jpg;jpeg;jpe;resx;tiff;tif;png;wav;mfcribbon-ms</Extensions>
+    </Filter>
+  </ItemGroup>
+  <ItemGroup>
+    <Filter Include="WinUtils" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClCompile Include="HugoLaunchTool.cpp">
+      <Filter>源文件</Filter>
+    </ClCompile>
+    <ClCompile Include="LaunchMessages.cpp">
+      <Filter>源文件</Filter>
+    </ClCompile>
+    <ClCompile Include="LaunchOperations.cpp">
+      <Filter>源文件</Filter>
+    </ClCompile>
+    <ClCompile Include="LaunchPanel.cpp">
+      <Filter>源文件</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\third_party\WinUtils\src\AWDef.cpp">
+      <Filter>WinUtils</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\third_party\WinUtils\src\CmdParser.cpp">
+      <Filter>WinUtils</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\third_party\WinUtils\src\Console.cpp">
+      <Filter>WinUtils</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\third_party\WinUtils\src\Logger.cpp">
+      <Filter>WinUtils</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\third_party\WinUtils\src\StrConvert.cpp">
+      <Filter>WinUtils</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\third_party\WinUtils\src\WinUtils.cpp">
+      <Filter>WinUtils</Filter>
+    </ClCompile>
+  </ItemGroup>
+  <ItemGroup>
+    <ClInclude Include="LaunchMessages.h">
+      <Filter>头文件</Filter>
+    </ClInclude>
+    <ClInclude Include="LaunchOperations.h">
+      <Filter>头文件</Filter>
+    </ClInclude>
+    <ClInclude Include="LaunchPanel.h">
+      <Filter>头文件</Filter>
+    </ClInclude>
+    <ClInclude Include="resource.h">
+      <Filter>头文件</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\third_party\WinUtils\include\WinUtils\AWDef.h">
+      <Filter>WinUtils</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\third_party\WinUtils\include\WinUtils\CmdParser.h">
+      <Filter>WinUtils</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\third_party\WinUtils\include\WinUtils\Console.h">
+      <Filter>WinUtils</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\third_party\WinUtils\include\WinUtils\Logger.h">
+      <Filter>WinUtils</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\third_party\WinUtils\include\WinUtils\StrConvert.h">
+      <Filter>WinUtils</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\third_party\WinUtils\include\WinUtils\WinUtils.h">
+      <Filter>WinUtils</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\third_party\WinUtils\include\WinUtils\WinPch.h">
+      <Filter>WinUtils</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\third_party\WinUtils\include\WinUtils\WinUtilsDef.h">
+      <Filter>WinUtils</Filter>
+    </ClInclude>
+  </ItemGroup>
+  <ItemGroup>
+    <ResourceCompile Include="HugoLaunchTool.rc">
+      <Filter>资源文件</Filter>
+    </ResourceCompile>
+  </ItemGroup>
+  <ItemGroup>
+    <Image Include="..\..\icons\dark.ico">
+      <Filter>资源文件</Filter>
+    </Image>
+  </ItemGroup>
+</Project>
