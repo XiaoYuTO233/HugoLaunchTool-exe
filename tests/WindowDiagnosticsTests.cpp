@@ -126,7 +126,7 @@ namespace {
 		const auto scan = ScanTopLevelWindows();
 		Check(scan.enumerationError == ERROR_SUCCESS, "EnumWindows succeeds");
 		Check(scan.dpiError == ERROR_SUCCESS, "physical coordinate context succeeds");
-		int found = 0, matched = 0, hidden = 0, minimized = 0, small = 0, wrongTitle = 0;
+		int found = 0, matched = 0, hidden = 0, minimized = 0, nonFullscreen = 0, wrongTitle = 0;
 		for (const auto& item : scan.windows) {
 			if (item.processId != fixture.process.dwProcessId) continue;
 			++found;
@@ -136,11 +136,11 @@ namespace {
 			matched += reason == WindowMatchReason::Matched;
 			hidden += reason == WindowMatchReason::Hidden;
 			minimized += reason == WindowMatchReason::Minimized;
-			small += reason == WindowMatchReason::NotFullscreen;
+			nonFullscreen += reason == WindowMatchReason::NotFullscreen;
 			wrongTitle += reason == WindowMatchReason::DifferentTitle;
 		}
 		Check(found == 5, "enumerate all five external top-level windows");
-		Check(matched == 1 && hidden == 1 && minimized == 1 && small == 1 && wrongTitle == 1,
+		Check(matched == 1 && hidden == 1 && minimized == 1 && nonFullscreen == 1 && wrongTitle == 1,
 			"only the visible exact-title fullscreen window matches");
 		const auto report = FormatWindowDiagnostics(scan);
 		Check(report.find(L"HugoLaunchTool.DiagnosticFixture") != std::wstring::npos, "report includes external class");
