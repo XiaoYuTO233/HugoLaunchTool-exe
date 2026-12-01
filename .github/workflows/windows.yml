@@ -1,0 +1,42 @@
+name: Windows build and diagnostics tests
+
+on:
+  push:
+    branches: [main, 'codex/**']
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build-test:
+    runs-on: windows-2022
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: [x64, Win32]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: microsoft/setup-msbuild@v2
+      - name: Build and package application
+        shell: pwsh
+        run: ./build.ps1 -Platform ${{ matrix.platform }}
+      - name: Build diagnostic tests
+        run: msbuild tests/WindowDiagnosticsTests.vcxproj /m /p:Configuration=Release /p:Platform=${{ matrix.platform }}
+      - name: Test real window enumeration
+        shell: pwsh
+        run: |
+          & ./build/tests/${{ matrix.platform }}/WindowDiagnosticsTests.exe
+          if ($LASTEXITCODE -ne 0) { throw "Window diagnostics tests failed: $LASTEXITCODE" }
+      - name: Smoke test diagnostic command
+        shell: pwsh
+        run: |
+          $program = Resolve-Path ./build/${{ matrix.platform }}/Release/HugoLaunchTool.exe
+          $process = Start-Process $program -ArgumentList '--diagnose-windows' -Wait -PassThru
+          if ($process.ExitCode -ne 0) { throw "Diagnostic command failed: $($process.ExitCode)" }
+          $log = Get-Content ./build/${{ matrix.platform }}/Release/HugoLaunchTool.log -Raw -Encoding utf8
+          if (-not $log.Contains('窗口检测诊断：')) { throw 'Diagnostic report missing from UTF-8 log' }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: HugoLaunchTool-${{ matrix.platform }}
+          path: dist/HugoLaunchTool-${{ matrix.platform }}.zip

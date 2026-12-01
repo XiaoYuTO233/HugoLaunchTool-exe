@@ -20,6 +20,7 @@
 #define IDC_LAUNCH_CLOSE_TO_TRAY        1013
 #define IDC_LAUNCH_CLOSE_EXIT           1014
 #define IDC_LAUNCH_STARTUP              1015
+#define IDC_LAUNCH_DIAGNOSE_WINDOWS     1016
 
 // Next default values for new objects
 // 
@@ -27,7 +28,7 @@
 #ifndef APSTUDIO_READONLY_SYMBOLS
 #define _APS_NEXT_RESOURCE_VALUE        105
 #define _APS_NEXT_COMMAND_VALUE         40001
-#define _APS_NEXT_CONTROL_VALUE         1016
+#define _APS_NEXT_CONTROL_VALUE         1017
 #define _APS_NEXT_SYMED_VALUE           101
 #endif
 #endif

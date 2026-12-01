@@ -26,6 +26,7 @@
 #include "LaunchMessages.h"
 #include "LaunchOperations.h"
 #include "LaunchPanel.h"
+#include "LockWindowDetector.h"
 
 #include <cstdio>
 #include <exception>
@@ -114,6 +115,7 @@ void PrintHelp() {
 		<< L"  --stop, -stop       持续监控并停止希沃进程（按键退出）\n"
 		<< L"  --kill, -kill       单次停止希沃进程（立即终止）\n"
 		<< L"  --restart, -restart 重启希沃相关进程\n"
+		<< L"  --diagnose-windows  单次窗口检测诊断（无需管理员权限）\n"
 		<< L"  --help, -h          显示此帮助\n"
 		<< L"无参数或使用 --gui 时打开图形面板\n";
 }
@@ -158,6 +160,11 @@ int WINAPI wWinMain(_In_ HINSTANCE hInstance,
 			return 0;
 		}
 		if (!parseOk) return PrintResult({ L"命令行解析失败", {}, true });
+		if (parser.hasCommand(L"diagnose-windows")) {
+			const auto scan = ScanTopLevelWindows();
+			return PrintResult({ L"窗口检测诊断完成（完整报告同时写入日志）", FormatWindowDiagnostics(scan),
+				scan.enumerationError != ERROR_SUCCESS || scan.dpiError != ERROR_SUCCESS });
+		}
 		const auto action = ParseConsoleAction(parser);
 		if (action == PanelAction::None) return PrintResult({ L"未知选项，使用 --help 查看帮助", {}, true });
 		DWORD inputMode = 0;

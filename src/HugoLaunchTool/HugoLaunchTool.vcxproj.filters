@@ -30,6 +30,9 @@
     <ClCompile Include="LaunchPanel.cpp">
       <Filter>源文件</Filter>
     </ClCompile>
+    <ClCompile Include="LockWindowDetector.cpp">
+      <Filter>源文件</Filter>
+    </ClCompile>
     <ClCompile Include="..\..\third_party\WinUtils\src\AWDef.cpp">
       <Filter>WinUtils</Filter>
     </ClCompile>
@@ -57,6 +60,9 @@
       <Filter>头文件</Filter>
     </ClInclude>
     <ClInclude Include="LaunchPanel.h">
+      <Filter>头文件</Filter>
+    </ClInclude>
+    <ClInclude Include="LockWindowDetector.h">
       <Filter>头文件</Filter>
     </ClInclude>
     <ClInclude Include="resource.h">

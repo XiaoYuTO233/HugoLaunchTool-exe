@@ -4,6 +4,7 @@
 
 #include "LaunchPanel.h"
 #include "LaunchMessages.h"
+#include "LockWindowDetector.h"
 #include "resource.h"
 
 #include <shellapi.h>
@@ -49,7 +50,7 @@ namespace HugoLaunchTool {
 			IDC_LAUNCH_STATUS_GROUP, IDC_LAUNCH_PERMISSION, IDC_LAUNCH_SERVICE,
 			IDC_LAUNCH_MONITOR_STATUS, IDC_LAUNCH_SUMMARY, IDC_LAUNCH_DETAILS_LABEL,
 			IDC_LAUNCH_DETAILS, IDC_LAUNCH_OPEN_LOG, IDC_LAUNCH_STARTUP, IDC_LAUNCH_KILL,
-			IDC_LAUNCH_MONITOR, IDC_LAUNCH_RESTART, IDC_LAUNCH_START
+			IDC_LAUNCH_MONITOR, IDC_LAUNCH_RESTART, IDC_LAUNCH_START, IDC_LAUNCH_DIAGNOSE_WINDOWS
 		};
 
 		bool IsServiceAction(PanelAction action) {
@@ -60,7 +61,7 @@ namespace HugoLaunchTool {
 			return { L"操作失败", WinUtils::ConvertString<std::wstring>(error.what()), true };
 		}
 
-		enum class UpdateKind { MonitorReport, ActionComplete, ServiceStatus };
+		enum class UpdateKind { MonitorReport, ActionComplete, ServiceStatus, WindowDiagnostics };
 
 		struct WorkerUpdate {
 			UpdateKind kind;
@@ -308,7 +309,7 @@ namespace HugoLaunchTool {
 						x += dx;
 						y += dy;
 					}
-					else if (id == IDC_LAUNCH_STARTUP) {
+					else if (id == IDC_LAUNCH_STARTUP || id == IDC_LAUNCH_DIAGNOSE_WINDOWS) {
 						y += dy;
 					}
 					else {
@@ -330,6 +331,10 @@ namespace HugoLaunchTool {
 				}
 				if (command == IDC_LAUNCH_STARTUP) {
 					ToggleStartupRegistration();
+					return true;
+				}
+				if (command == IDC_LAUNCH_DIAGNOSE_WINDOWS) {
+					DiagnoseWindows();
 					return true;
 				}
 				const auto button = std::ranges::find(kButtons, command, &ActionButton::id);
@@ -460,6 +465,25 @@ namespace HugoLaunchTool {
 				RefreshControls();
 			}
 
+			void DiagnoseWindows() {
+				if (closing_ || diagnosticWorker_.joinable()) return;
+				try {
+					diagnosticWorker_ = std::jthread([this] {
+						OperationMessage message;
+						try {
+							const auto scan = ScanTopLevelWindows();
+							message = { L"窗口检测诊断完成，完整报告请查看日志", FormatWindowDiagnostics(scan),
+								scan.enumerationError != ERROR_SUCCESS || scan.dpiError != ERROR_SUCCESS };
+						}
+						catch (const std::exception& error) { message = ExceptionMessage(error); }
+						Publish({ UpdateKind::WindowDiagnostics, std::move(message), std::nullopt });
+					});
+					AppendActivity({ L"正在检测顶层窗口…", {}, false });
+				}
+				catch (const std::exception& error) { AppendActivity(ExceptionMessage(error)); }
+				RefreshControls();
+			}
+
 			void RefreshServiceStatus() {
 				if (closing_ || statusWorker_.joinable() || IsServiceAction(active_)) return;
 				try {
@@ -504,6 +528,11 @@ namespace HugoLaunchTool {
 						statusWorker_.join();
 						if (std::exchange(discardPendingStatus_, false)) RefreshServiceStatus();
 						else if (!IsServiceAction(active_)) ShowServiceStatus(update.status);
+						break;
+					case UpdateKind::WindowDiagnostics:
+						diagnosticWorker_.join();
+						AppendActivity(update.message);
+						RefreshControls();
 						break;
 					}
 				}
@@ -551,6 +580,7 @@ namespace HugoLaunchTool {
 				}
 				EnableWindow(GetDlgItem(window_, IDC_LAUNCH_OPEN_LOG), !closing_);
 				EnableWindow(GetDlgItem(window_, IDC_LAUNCH_STARTUP), !closing_);
+				EnableWindow(GetDlgItem(window_, IDC_LAUNCH_DIAGNOSE_WINDOWS), !closing_ && !diagnosticWorker_.joinable());
 				RefreshTrayTooltip();
 			}
 
@@ -659,14 +689,14 @@ namespace HugoLaunchTool {
 				queued_ = PanelAction::None;
 				if (active_ == PanelAction::Monitor) StopMonitor();
 				else RefreshControls();
-				if (actionWorker_.joinable() || statusWorker_.joinable()) {
+				if (actionWorker_.joinable() || statusWorker_.joinable() || diagnosticWorker_.joinable()) {
 					SetDlgItemTextW(window_, IDC_LAUNCH_SUMMARY, L"正在等待当前操作完成后退出…");
 				}
 				TryClose();
 			}
 
 			void TryClose() const {
-				if (closing_ && !actionWorker_.joinable() && !statusWorker_.joinable()) DestroyWindow(window_);
+				if (closing_ && !actionWorker_.joinable() && !statusWorker_.joinable() && !diagnosticWorker_.joinable()) DestroyWindow(window_);
 			}
 
 			HWND window_ = nullptr;
@@ -693,6 +723,7 @@ namespace HugoLaunchTool {
 			std::optional<OperationLock> actionLock_;
 			std::jthread actionWorker_;
 			std::jthread statusWorker_;
+			std::jthread diagnosticWorker_;
 		};
 	}
 
