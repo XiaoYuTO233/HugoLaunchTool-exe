@@ -129,8 +129,10 @@ namespace {
 		int found = 0, matched = 0, hidden = 0, minimized = 0, nonFullscreen = 0, wrongTitle = 0;
 		for (const auto& item : scan.windows) {
 			if (item.processId != fixture.process.dwProcessId) continue;
+			Check(item.classError == 0 && !item.className.empty(), "cross-process class name");
+			// Windows may also create IME/helper top-level windows for this process.
+			if (item.className != L"HugoLaunchTool.DiagnosticFixture") continue;
 			++found;
-			Check(item.className == L"HugoLaunchTool.DiagnosticFixture", "cross-process class name");
 			Check(item.processError == 0 && !item.processPath.empty(), "cross-process executable path");
 			const auto reason = EvaluateLockWindow(item);
 			matched += reason == WindowMatchReason::Matched;
