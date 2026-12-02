@@ -9,6 +9,8 @@ Status and diagnostics stay in the current application or console window; no log
 - [Windows x64 EXE](https://github.com/XiaoYuTO233/HugoLaunchTool-exe/raw/refs/heads/main/prebuilt/windows-x64/HugoLaunchTool.exe)
 - [Windows x64 ZIP](https://github.com/XiaoYuTO233/HugoLaunchTool-exe/raw/refs/heads/main/prebuilt/windows-x64/HugoLaunchTool-x64.zip), including the executable, guide, and licenses.
 
+The UIAccess deployment package is built with `build.ps1 -UIAccess`. It includes `Install-UIAccess.ps1` for explicitly confirmed local signing and protected installation; it contains no private signing key. See the [UIAccess installation guide](docs/HugoLaunchTool.md#uiaccess-获取与安装).
+
 Build provenance and SHA-256 checksums are recorded in [`prebuilt/windows-x64/BUILD.txt`](prebuilt/windows-x64/BUILD.txt).
 
 ## Build

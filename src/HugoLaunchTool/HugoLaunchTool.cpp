@@ -26,6 +26,7 @@
 #include "LaunchOperations.h"
 #include "LaunchPanel.h"
 #include "LockWindowDetector.h"
+#include "UiAccessLaunch.h"
 
 #include <cstdio>
 #include <exception>
@@ -102,12 +103,17 @@ int WINAPI wWinMain(_In_ HINSTANCE hInstance,
 	_In_ LPWSTR lpCmdLine,
 	_In_ int nShowCmd)
 {
-	const wstring cmdLine = lpCmdLine ? lpCmdLine : L"";
+	wstring cmdLine = lpCmdLine ? lpCmdLine : L"";
+	if (const auto error = PrepareUiAccessHandoff(cmdLine)) {
+		const auto message = L"UIAccess 进程交接失败（Windows 错误码 " + std::to_wstring(error) + L"）";
+		MessageBoxW(nullptr, message.c_str(), L"HugoLaunchTool", MB_OK | MB_ICONWARNING);
+		return 1;
+	}
 	const auto panelAction = ParsePanelCommand(cmdLine);
 	try {
 		if (panelAction) {
 			EnableDpiAwareness();
-			return RunLaunchPanel(hInstance, nShowCmd, *panelAction);
+			return RunLaunchPanel(hInstance, nShowCmd, *panelAction, cmdLine == L"--gui-uiaccess");
 		}
 		console.attach();
 		try {

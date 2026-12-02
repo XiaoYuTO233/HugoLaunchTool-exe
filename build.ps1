@@ -1,7 +1,8 @@
 [CmdletBinding()]
 param(
     [ValidateSet('x64', 'Win32')]
-    [string]$Platform = 'x64'
+    [string]$Platform = 'x64',
+    [switch]$UIAccess
 )
 
 $ErrorActionPreference = 'Stop'
@@ -28,19 +29,26 @@ if (-not $msbuild) {
 }
 
 $project = Join-Path $PSScriptRoot 'src/HugoLaunchTool/HugoLaunchTool.vcxproj'
-& $msbuild $project /m /t:Build /p:Configuration=Release "/p:Platform=$Platform"
+$buildArgs = @($project, '/m', '/t:Build', '/p:Configuration=Release', "/p:Platform=$Platform")
+if ($UIAccess) {
+    $buildArgs += @('/p:UiAccessBuild=true')
+}
+& $msbuild @buildArgs
 $buildExit = $LASTEXITCODE
 if ($buildExit -ne 0) {
     throw "MSBuild failed (exit code $buildExit)."
 }
 
-$executable = Join-Path $PSScriptRoot "build/$Platform/Release/HugoLaunchTool.exe"
+$variant = if ($UIAccess) { 'UIAccess/' } else { '' }
+$programName = if ($UIAccess) { 'HugoLaunchTool-UIAccess' } else { 'HugoLaunchTool' }
+$executable = Join-Path $PSScriptRoot "build/$Platform/${variant}Release/$programName.exe"
 $packageInputs = @(
     $executable
     (Join-Path $PSScriptRoot 'LICENSE')
     (Join-Path $PSScriptRoot 'third_party/WinUtils/LICENSE-WinUtils')
     (Join-Path $PSScriptRoot 'docs/HugoLaunchTool.md')
 )
+if ($UIAccess) { $packageInputs += (Join-Path $PSScriptRoot 'Install-UIAccess.ps1') }
 foreach ($path in $packageInputs) {
     if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
         throw "Packaging input is missing: $path"
@@ -49,7 +57,7 @@ foreach ($path in $packageInputs) {
 
 $dist = Join-Path $PSScriptRoot 'dist'
 New-Item -ItemType Directory -Path $dist -Force | Out-Null
-$archive = Join-Path $dist "HugoLaunchTool-$Platform.zip"
+$archive = Join-Path $dist "$programName-$Platform.zip"
 $tempArchive = Join-Path $dist ("HugoLaunchTool-" + [guid]::NewGuid() + ".zip")
 try {
     Compress-Archive -LiteralPath $packageInputs -DestinationPath $tempArchive

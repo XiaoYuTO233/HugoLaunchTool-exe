@@ -49,7 +49,24 @@ jobs:
           }
           $logs = @(Get-ChildItem (Split-Path $program) -Filter '*.log' -File -Recurse)
           if ($logs.Count -ne 0 -or (Test-Path (Join-Path (Split-Path $program) 'log.txt'))) { throw 'Application created a log file' }
+      - name: Build and test UIAccess launch validation
+        shell: pwsh
+        run: |
+          msbuild tests/UiAccessLaunchTests.vcxproj /m /p:Configuration=Release /p:Platform=${{ matrix.platform }}
+          if ($LASTEXITCODE -ne 0) { throw 'UIAccess launch test build failed' }
+          & ./build/tests/${{ matrix.platform }}/UiAccessLaunchTests.exe
+          if ($LASTEXITCODE -ne 0) { throw 'UIAccess launch validation failed' }
+      - name: Build UIAccess deployment package
+        shell: pwsh
+        run: ./build.ps1 -Platform ${{ matrix.platform }} -UIAccess
+      - name: Verify signed UIAccess installation on disposable runner
+        shell: pwsh
+        run: ./tests/Test-UIAccessInstall.ps1 -Platform ${{ matrix.platform }}
       - uses: actions/upload-artifact@v4
         with:
           name: HugoLaunchTool-${{ matrix.platform }}
           path: dist/HugoLaunchTool-${{ matrix.platform }}.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: HugoLaunchTool-UIAccess-${{ matrix.platform }}
+          path: dist/HugoLaunchTool-UIAccess-${{ matrix.platform }}.zip

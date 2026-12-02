@@ -6,6 +6,7 @@
 #include "LockWindowDetector.h"
 #include "DpiContext.h"
 #include "FloatingBall.h"
+#include "UiAccessLaunch.h"
 #include "resource.h"
 
 #include <shellapi.h>
@@ -41,16 +42,9 @@ namespace HugoLaunchTool {
 		enum class LockPresentation { Normal, Ball, Panel };
 
 		std::wstring UiAccessStatus() {
-			HANDLE token = nullptr;
-			if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token)) {
-				return L"UIAccess：未知（" + std::to_wstring(GetLastError()) + L"）";
-			}
-			DWORD enabled = 0, size = 0;
-			const BOOL queried = GetTokenInformation(token, TokenUIAccess, &enabled, sizeof(enabled), &size);
-			const DWORD error = queried ? ERROR_SUCCESS : GetLastError();
-			CloseHandle(token);
-			if (error) return L"UIAccess：未知（" + std::to_wstring(error) + L"）";
-			return enabled ? L"UIAccess：已启用" : L"UIAccess：未启用";
+			const auto status = QueryUiAccess();
+			if (status.error) return L"UIAccess：未知（" + std::to_wstring(status.error) + L"）";
+			return status.enabled ? L"UIAccess：已启用" : L"UIAccess：未启用";
 		}
 
 		LSTATUS SaveSetting(const wchar_t* name, DWORD type, const void* data, DWORD size) {
@@ -83,7 +77,7 @@ namespace HugoLaunchTool {
 			IDC_LAUNCH_MONITOR_STATUS, IDC_LAUNCH_SUMMARY, IDC_LAUNCH_DETAILS_LABEL,
 			IDC_LAUNCH_DETAILS, IDC_LAUNCH_STARTUP, IDC_LAUNCH_KILL,
 			IDC_LAUNCH_MONITOR, IDC_LAUNCH_RESTART, IDC_LAUNCH_START, IDC_LAUNCH_DIAGNOSE_WINDOWS,
-			IDC_LAUNCH_AUTO_BALL, IDC_LAUNCH_UIACCESS
+			IDC_LAUNCH_AUTO_BALL, IDC_LAUNCH_UIACCESS, IDC_LAUNCH_REQUEST_UIACCESS
 		};
 
 		bool IsServiceAction(PanelAction action) {
@@ -105,10 +99,10 @@ namespace HugoLaunchTool {
 
 		class Panel {
 		public:
-			int Run(HINSTANCE instance, int showCommand, PanelAction initialAction) {
+			int Run(HINSTANCE instance, int showCommand, PanelAction initialAction, bool expandForLock) {
 				const PhysicalCoordinates coordinates;
 				initialShowCommand_ = showCommand == SW_HIDE ? SW_SHOWNORMAL : showCommand;
-				preferLockPanel_ = initialAction != PanelAction::None;
+				preferLockPanel_ = expandForLock || initialAction != PanelAction::None;
 				const HWND window = CreateDialogParamW(instance, MAKEINTRESOURCEW(IDD_LAUNCH_PANEL), nullptr,
 					DialogProc, reinterpret_cast<LPARAM>(this));
 				if (!window) {
@@ -525,7 +519,7 @@ namespace HugoLaunchTool {
 						x += dx * column / columns;
 						controlWidth += dx * (column + 1) / columns - dx * column / columns;
 					}
-					else if (id == IDC_LAUNCH_UIACCESS) {
+					else if (id == IDC_LAUNCH_UIACCESS || id == IDC_LAUNCH_REQUEST_UIACCESS) {
 						x += dx;
 						y += dy;
 					}
@@ -541,6 +535,7 @@ namespace HugoLaunchTool {
 			}
 
 			bool HandleCommand(int command) {
+				if (command == IDC_LAUNCH_REQUEST_UIACCESS) { EnableUiAccess(); return true; }
 				if (command == IDC_LAUNCH_AUTO_BALL) { ToggleAutomaticBall(); return true; }
 				if (command == IDCANCEL) {
 					ConfirmClose();
@@ -802,6 +797,8 @@ namespace HugoLaunchTool {
 				EnableWindow(GetDlgItem(window_, IDC_LAUNCH_STARTUP), !closing_);
 				EnableWindow(GetDlgItem(window_, IDC_LAUNCH_DIAGNOSE_WINDOWS), !closing_ && !diagnosticWorker_.joinable());
 				EnableWindow(GetDlgItem(window_, IDC_LAUNCH_AUTO_BALL), !closing_);
+				EnableWindow(GetDlgItem(window_, IDC_LAUNCH_REQUEST_UIACCESS), canSelect &&
+					(active_ == PanelAction::None || active_ == PanelAction::Monitor) && !QueryUiAccess().enabled);
 				RefreshTrayTooltip();
 			}
 
@@ -853,6 +850,22 @@ namespace HugoLaunchTool {
 				AppendActivity(enable
 					? OperationMessage{ L"已设置开机自启动", L"当前 Windows 用户登录后会打开 HugoLaunchTool 面板。", false }
 					: OperationMessage{ L"已关闭开机自启动", {}, false });
+			}
+
+			void EnableUiAccess() {
+				if (closing_ || choosingAction_ || stoppingMonitor_ ||
+					(active_ != PanelAction::None && active_ != PanelAction::Monitor)) return;
+				choosingAction_ = true;
+				RefreshControls();
+				const std::wstring argument = active_ == PanelAction::Monitor ? L"--gui-monitor"
+					: lockPresentation_ != LockPresentation::Normal ? L"--gui-uiaccess" : L"--gui";
+				const auto result = RequestInstalledUiAccess(window_, argument);
+				choosingAction_ = false;
+				if (result.status == UiAccessLaunchStatus::Relaunched) { BeginClose(); return; }
+				SetDlgItemTextW(window_, IDC_LAUNCH_UIACCESS, UiAccessStatus().c_str());
+				AppendActivity({ result.status == UiAccessLaunchStatus::AlreadyEnabled ? L"UIAccess 已启用" : L"UIAccess 获取未完成",
+					result.details + (result.error ? L"\r\nWindows 错误码 " + std::to_wstring(result.error) : L""), result.error != 0 });
+				RefreshControls();
 			}
 
 			void ConfirmClose() {
@@ -952,16 +965,16 @@ namespace HugoLaunchTool {
 			arguments.remove_prefix(1);
 			arguments.remove_suffix(1);
 		}
-		if (arguments == L"--gui") return PanelAction::None;
+		if (arguments == L"--gui" || arguments == L"--gui-uiaccess") return PanelAction::None;
 		const auto button = std::ranges::find_if(kButtons,
 			[arguments](const ActionButton& entry) { return arguments == entry.argument; });
 		if (button != kButtons.end()) return button->action;
 		return std::nullopt;
 	}
 
-	int RunLaunchPanel(HINSTANCE instance, int showCommand, PanelAction initialAction) {
+	int RunLaunchPanel(HINSTANCE instance, int showCommand, PanelAction initialAction, bool expandForLock) {
 		Panel panel;
-		return panel.Run(instance, showCommand, initialAction);
+		return panel.Run(instance, showCommand, initialAction, expandForLock);
 	}
 
 }

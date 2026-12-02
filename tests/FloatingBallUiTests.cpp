@@ -1,14 +1,17 @@
 #include <windows.h>
+#include <shellapi.h>
 #include "FloatingBall.h"
 #include "resource.h"
 
 #include <iostream>
 #include <optional>
+#include <filesystem>
 #include <stdexcept>
 #include <string>
 
 namespace {
 	int checks = 0;
+	bool requireUiAccess = false;
 	void Check(bool passed, const char* message) {
 		++checks;
 		if (!passed) throw std::runtime_error(message);
@@ -68,6 +71,22 @@ namespace {
 		EnumWindows(FindCallback, reinterpret_cast<LPARAM>(&query));
 		return query.found;
 	}
+	struct InstalledQuery { std::wstring path; HWND window = nullptr; };
+	BOOL CALLBACK FindInstalledCallback(HWND window, LPARAM parameter) {
+		auto& query = *reinterpret_cast<InstalledQuery*>(parameter);
+		wchar_t klass[64]{};
+		GetClassNameW(window, klass, 64);
+		if (std::wstring(klass) != L"#32770") return TRUE;
+		DWORD pid = 0;
+		GetWindowThreadProcessId(window, &pid);
+		const HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+		if (!process) return TRUE;
+		wchar_t path[32768]{}; DWORD size = 32768;
+		const BOOL read = QueryFullProcessImageNameW(process, 0, path, &size);
+		CloseHandle(process);
+		if (read && _wcsicmp(path, query.path.c_str()) == 0) { query.window = window; return FALSE; }
+		return TRUE;
+	}
 
 	struct SettingsGuard {
 		static constexpr wchar_t keyName[] = L"Software\\HugoLaunchTool";
@@ -102,10 +121,12 @@ namespace {
 		PROCESS_INFORMATION process{};
 		HWND panel = nullptr;
 		explicit App(const wchar_t* executable) {
-			auto command = L"\"" + std::wstring(executable) + L"\" --gui";
-			STARTUPINFOW startup{}; startup.cb = sizeof(startup);
-			Check(CreateProcessW(executable, command.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr,
-				&startup, &process) != FALSE, "start actual application");
+			SHELLEXECUTEINFOW startup{};
+			startup.cbSize = sizeof(startup); startup.fMask = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC;
+			startup.lpFile = executable; startup.lpParameters = L"--gui"; startup.nShow = SW_SHOWNORMAL;
+			Check(ShellExecuteExW(&startup) != FALSE && startup.hProcess, "start actual application through Windows shell");
+			process.hProcess = startup.hProcess;
+			process.dwProcessId = GetProcessId(process.hProcess);
 			Wait([&] { panel = Find(process.dwProcessId, L"#32770"); return panel != nullptr; }, "main panel was created");
 			HANDLE token = nullptr;
 			Check(OpenProcessToken(process.hProcess, TOKEN_QUERY, &token) != FALSE, "query actual application token");
@@ -113,6 +134,7 @@ namespace {
 			const BOOL queried = GetTokenInformation(token, TokenUIAccess, &enabled, sizeof(enabled), &bytes);
 			CloseHandle(token);
 			Check(queried != FALSE, "read actual UIAccess flag");
+			if (requireUiAccess) Check(enabled != 0, "Windows granted UIAccess to the signed installed application");
 			Wait([&] { return Text(GetDlgItem(panel, IDC_LAUNCH_UIACCESS)) ==
 				(enabled ? L"UIAccess：已启用" : L"UIAccess：未启用"); }, "UIAccess label matches the real process token");
 		}
@@ -122,7 +144,8 @@ namespace {
 			if (WaitForSingleObject(process.hProcess, 5000) == WAIT_TIMEOUT) {
 				TerminateProcess(process.hProcess, 99); WaitForSingleObject(process.hProcess, 5000);
 			}
-			CloseHandle(process.hThread); CloseHandle(process.hProcess);
+			if (process.hThread) CloseHandle(process.hThread);
+			CloseHandle(process.hProcess);
 		}
 		HWND Ball() const { return Find(process.dwProcessId, HugoLaunchTool::kFloatingBallClass); }
 		void Exited() {
@@ -182,6 +205,12 @@ namespace {
 		App app(executable);
 		Wait([&] { return Visible(app.panel); }, "normal startup displays existing panel");
 		Check(GetDlgItem(app.panel, 1010) == nullptr, "old Open Log button is removed");
+		if (requireUiAccess) Check(!IsWindowEnabled(GetDlgItem(app.panel, IDC_LAUNCH_REQUEST_UIACCESS)), "already enabled UIAccess cannot trigger a relaunch loop");
+		else {
+			Send(GetDlgItem(app.panel, IDC_LAUNCH_REQUEST_UIACCESS), BM_CLICK);
+			Check(Visible(app.panel), "missing UIAccess deployment keeps original panel running");
+			Check(Text(GetDlgItem(app.panel, IDC_LAUNCH_SUMMARY)) == L"UIAccess 获取未完成", "missing deployment has a visible failure result");
+		}
 		Send(GetDlgItem(app.panel, IDC_LAUNCH_DIAGNOSE_WINDOWS), BM_CLICK);
 		Wait([&] { return Text(GetDlgItem(app.panel, IDC_LAUNCH_SUMMARY)) == L"窗口检测诊断完成"; }, "diagnostic status remains visible in panel");
 		Check(Text(GetDlgItem(app.panel, IDC_LAUNCH_DETAILS)).find(L"窗口检测诊断：") != std::wstring::npos, "diagnostic details are displayed without a log file");
@@ -246,13 +275,47 @@ namespace {
 		PostMessageW(app.Ball(), WM_CLOSE, 0, 0);
 		app.Exited();
 	}
+	void HandoffSession(const wchar_t* portable, const wchar_t* installed) {
+		App original(portable);
+		Wait([&] { return Visible(original.panel); }, "portable panel ready for UIAccess handoff");
+		Check(Text(GetDlgItem(original.panel, IDC_LAUNCH_PERMISSION)) == L"权限：管理员", "handoff integration test uses an administrator");
+		Send(GetDlgItem(original.panel, IDC_LAUNCH_MONITOR), BM_CLICK);
+		Wait([&] { return Text(GetDlgItem(original.panel, IDC_LAUNCH_MONITOR_STATUS)).find(L"运行中") != std::wstring::npos; }, "monitor running before UIAccess handoff");
+		Send(GetDlgItem(original.panel, IDC_LAUNCH_REQUEST_UIACCESS), BM_CLICK);
+		original.Exited();
+		InstalledQuery query{ std::filesystem::absolute(installed).wstring() };
+		Wait([&] { EnumWindows(FindInstalledCallback, reinterpret_cast<LPARAM>(&query)); return Visible(query.window); }, "signed UIAccess successor created its panel");
+		DWORD pid = 0;
+		GetWindowThreadProcessId(query.window, &pid);
+		const HANDLE process = OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE, FALSE, pid);
+		Check(process != nullptr, "open successor process");
+		struct Cleanup {
+			HANDLE process; HWND window;
+			~Cleanup() {
+				if (WaitForSingleObject(process, 0) != WAIT_OBJECT_0) { TerminateProcess(process, 99); WaitForSingleObject(process, 5000); }
+				CloseHandle(process);
+			}
+		} cleanup{ process, query.window };
+		Wait([&] { return Text(GetDlgItem(query.window, IDC_LAUNCH_UIACCESS)) == L"UIAccess：已启用"; }, "successor confirms actual UIAccess");
+		Wait([&] { return Text(GetDlgItem(query.window, IDC_LAUNCH_MONITOR_STATUS)).find(L"运行中") != std::wstring::npos; }, "monitor resumes after old operation lock is released");
+		PostMessageW(query.window, WM_CLOSE, 0, 0);
+		Wait([&] { return OwnedDialog(query.window) != nullptr; }, "successor retains normal-mode close confirmation");
+		Send(OwnedDialog(query.window), WM_COMMAND, MAKEWPARAM(IDC_LAUNCH_CLOSE_EXIT, BN_CLICKED));
+		Wait([&] { return WaitForSingleObject(process, 0) == WAIT_OBJECT_0; }, "UIAccess successor cleanly stopped monitoring and exited");
+	}
 }
 
 int wmain(int argc, wchar_t** argv) {
 	SetProcessDPIAware();
-	if (argc != 2) { std::cerr << "Usage: FloatingBallUiTests.exe <HugoLaunchTool.exe>\n"; return 2; }
+	if (argc < 2 || argc > 4) { std::cerr << "Usage: FloatingBallUiTests.exe <HugoLaunchTool.exe> [--require-uiaccess | --handoff <installed.exe>]\n"; return 2; }
+	requireUiAccess = argc == 3 && std::wstring(argv[2]) == L"--require-uiaccess";
 	try {
 		SettingsGuard settings;
+		if (argc == 4 && std::wstring(argv[2]) == L"--handoff") {
+			HandoffSession(argv[1], argv[3]);
+			std::cout << "PASS: " << checks << " UIAccess handoff checks\n";
+			return 0;
+		}
 		VisibleSession(argv[1]);
 		TraySession(argv[1]);
 		ExistingLockSession(argv[1]);

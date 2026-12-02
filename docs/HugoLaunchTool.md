@@ -105,13 +105,24 @@ HugoLaunchTool.exe -h
 
 功能作用于普通桌面上的希沃应用窗口。窗口标题只是识别依据，需要在实际希沃版本上验证；普通置顶与前台焦点受 Windows 窗口规则影响，不能覆盖 Windows 登录或 UAC 安全桌面。
 
-### UIAccess 与置顶层级
+### UIAccess 获取与安装
 
-窗口底部显示当前进程实际的 UIAccess 标志。「管理员权限」与「UIAccess」是两个不同状态；当前普通 EXE 不会自动获得 UIAccess。若实机锁屏使用了更高的窗口层级，普通 `HWND_TOPMOST` 可能无法覆盖它。
+窗口底部显示当前进程实际的 UIAccess 标志。「管理员权限」与「UIAccess」是两个不同状态。点击「申请 UIAccess」时，程序会校验受保护目录内已安装版本的签名，经管理员授权启动新进程，并确认其实际获得 UIAccess 后才退出旧进程。未安装、签名不可信、取消授权或系统未授予权限时，错误只显示在当前窗口，原程序继续运行。
 
-Windows 的正规 UIAccess 部署要求清单声明、目标电脑信任的 Authenticode 代码签名，以及 Program Files 等受保护安装目录；仅以管理员运行或改动清单不等于已经开启。微软将 UIAccess 用于辅助功能场景，不能据此覆盖 Windows 登录或 UAC 安全桌面。详见 [Windows UIAccess 说明](https://learn.microsoft.com/en-us/windows/win32/winauto/uiauto-securityoverview)。
+首次使用需要完成本机签名安装，无需已有商业签名证书：
 
-HugoLock 的无证书实现使用不同的运行时路径：先要求管理员权限，再调用 `UIAccess::RequireUIAccess()` 创建具有 UIAccess 标志的进程令牌并重启自身，然后执行置顶逻辑。当前 HugoLaunchTool 仅显示实际标志，尚未接入这条权限获取路径。参考 [HugoLock 启动流程](https://github.com/HugoWidget/HugoProgs/blob/master/src/HugoLock/HugoLock.cpp) 与 [HugoUtils UIAccess 实现](https://github.com/HugoWidget/HugoUtils/blob/03862e036180cf2a3065fede72224c9184ae4042/src/WinUtils/UIAccess.cpp)。
+1. 下载并解压对应平台的 `HugoLaunchTool-UIAccess-*.zip`，保留包内文件。
+2. 在解压目录运行 `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Install-UIAccess.ps1`。
+3. 接受管理员授权，并在脚本中明确确认本机证书信任与 Program Files 安装。脚本会在目标电脑生成或复用专用、不可导出的代码签名私钥，信任其公开证书，签名程序并验证后安装。私钥只留在本机证书存储中，不上传、不随包分发。
+4. 回到普通版面板，点击「申请 UIAccess」，或运行安装后的程序；以窗口中的「UIAccess：已启用」为准。
+
+未安装前不要直接双击包内的 `HugoLaunchTool-UIAccess.exe`：它是待本机签名的构建输入，Windows 可能拒绝启动。x64 安装在 `Program Files\HugoLaunchTool`，32 位版在相应的 Program Files (x86) 目录。
+
+重启交接会保留持续监控或锁屏面板状态；新进程等待旧进程释放操作锁后再恢复监控，避免两个实例互相争用。UIAccess 已启用时申请按钮禁用，交接参数也只接受实际具有 UIAccess 标志的新进程，避免循环重启。
+
+本机证书信任属于一次性部署变更，首次安装必须明确确认；不接受时安装取消，普通版仍可使用。卸载时关闭程序并删除安装目录；如需移除本机签名证书，可在 `certlm.msc` 中按安装时显示的指纹，从「个人」及「受信任的根证书颁发机构」移除该专用证书。
+
+构建 UIAccess 安装包可运行 `build.ps1 -UIAccess`（32 位加 `-Platform Win32`）。普通版和 UIAccess 版使用独立输出目录；两者均不生成日志文件。此实现走 Windows 的签名、安装位置和清单验证流程，不接入上游运行时系统令牌获取方式。UIAccess 仍不能覆盖 Windows 登录或 UAC 安全桌面，具体希沃版本的置顶效果需要实机验证。参阅 [Windows UIAccess 说明](https://learn.microsoft.com/en-us/windows/win32/winauto/uiauto-securityoverview)。
 
 ## 注意事项
 
@@ -142,7 +153,7 @@ msbuild tests\FloatingBallUiTests.vcxproj /m /p:Configuration=Release /p:Platfor
 build\tests\x64\FloatingBallUiTests.exe build\x64\Release\HugoLaunchTool.exe
 ```
 
-诊断测试通过独立进程创建中文标题的全屏、隐藏、最小化、非全屏和不同标题窗口，验证实际跨进程枚举、标题读取和筛选；另检查副屏负坐标、窗口偏移、误差边界、类名不替代标题及失败报告。GUI 测试运行真实程序，检查悬浮球显示、拖动、展开、最小化、锁屏消失后的恢复、设置开关和退出清理；测试会暂时设置自动悬浮球选项，结束时恢复原设置。GitHub Actions 在 Windows 上构建和测试 x64、Win32 两个平台，并提供编译后的 ZIP 构件。
+诊断测试通过独立进程创建中文标题的全屏、隐藏、最小化、非全屏和不同标题窗口，验证实际跨进程枚举、标题读取和筛选；另检查副屏负坐标、窗口偏移、误差边界、类名不替代标题及失败报告。GUI 测试运行真实程序，检查悬浮球显示、拖动、展开、最小化、锁屏消失后的恢复、设置开关和退出清理；测试会暂时设置自动悬浮球选项，结束时恢复原设置。GitHub Actions 在一次性 Windows 测试机上构建和测试 x64、Win32 两个平台，包括本机签名安装、真实 UIAccess 标志和监控重启交接；测试结束后移除测试安装及临时证书。发布的 UIAccess ZIP 仍是待目标电脑本机签名的安装包，不包含测试私钥或证书。
 
 ### 运行说明
 
