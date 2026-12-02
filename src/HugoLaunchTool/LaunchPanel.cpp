@@ -42,6 +42,19 @@ namespace HugoLaunchTool {
 
 		enum class LockPresentation { Normal, Ball, Panel };
 
+		std::wstring UiAccessStatus() {
+			HANDLE token = nullptr;
+			if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token)) {
+				return L"UIAccess：未知（" + std::to_wstring(GetLastError()) + L"）";
+			}
+			DWORD enabled = 0, size = 0;
+			const BOOL queried = GetTokenInformation(token, TokenUIAccess, &enabled, sizeof(enabled), &size);
+			const DWORD error = queried ? ERROR_SUCCESS : GetLastError();
+			CloseHandle(token);
+			if (error) return L"UIAccess：未知（" + std::to_wstring(error) + L"）";
+			return enabled ? L"UIAccess：已启用" : L"UIAccess：未启用";
+		}
+
 		LSTATUS SaveSetting(const wchar_t* name, DWORD type, const void* data, DWORD size) {
 			HKEY key = nullptr;
 			const auto opened = RegCreateKeyExW(HKEY_CURRENT_USER, kSettingsKey, 0, nullptr, 0, KEY_SET_VALUE, nullptr, &key, nullptr);
@@ -72,7 +85,7 @@ namespace HugoLaunchTool {
 			IDC_LAUNCH_MONITOR_STATUS, IDC_LAUNCH_SUMMARY, IDC_LAUNCH_DETAILS_LABEL,
 			IDC_LAUNCH_DETAILS, IDC_LAUNCH_OPEN_LOG, IDC_LAUNCH_STARTUP, IDC_LAUNCH_KILL,
 			IDC_LAUNCH_MONITOR, IDC_LAUNCH_RESTART, IDC_LAUNCH_START, IDC_LAUNCH_DIAGNOSE_WINDOWS,
-			IDC_LAUNCH_AUTO_BALL
+			IDC_LAUNCH_AUTO_BALL, IDC_LAUNCH_UIACCESS
 		};
 
 		bool IsServiceAction(PanelAction action) {
@@ -239,6 +252,7 @@ namespace HugoLaunchTool {
 					MapWindowPoints(HWND_DESKTOP, window_, reinterpret_cast<POINT*>(&position), 2);
 				}
 				elevated_ = WinUtils::IsCurrentProcessAdmin();
+				SetDlgItemTextW(window_, IDC_LAUNCH_UIACCESS, UiAccessStatus().c_str());
 				ShowStartupButton(QueryStartupRegistration());
 				RefreshControls();
 				SetTimer(window_, kServiceTimer, kServiceRefreshMs, nullptr);
@@ -509,7 +523,7 @@ namespace HugoLaunchTool {
 						x += dx * column / columns;
 						controlWidth += dx * (column + 1) / columns - dx * column / columns;
 					}
-					else if (id == IDC_LAUNCH_OPEN_LOG) {
+					else if (id == IDC_LAUNCH_OPEN_LOG || id == IDC_LAUNCH_UIACCESS) {
 						x += dx;
 						y += dy;
 					}

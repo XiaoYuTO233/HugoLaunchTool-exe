@@ -105,6 +105,12 @@ HugoLaunchTool.exe -h
 
 功能作用于普通桌面上的希沃应用窗口。窗口标题只是识别依据，需要在实际希沃版本上验证；普通置顶与前台焦点受 Windows 窗口规则影响，不能覆盖 Windows 登录或 UAC 安全桌面。
 
+### UIAccess 与置顶层级
+
+窗口底部显示当前进程实际的 UIAccess 标志。「管理员权限」与「UIAccess」是两个不同状态；当前普通 EXE 不会自动获得 UIAccess。若实机锁屏使用了更高的窗口层级，普通 `HWND_TOPMOST` 可能无法覆盖它。
+
+Windows 的正规 UIAccess 部署要求清单声明、目标电脑信任的 Authenticode 代码签名，以及 Program Files 等受保护安装目录；仅以管理员运行或改动清单不等于已经开启。微软将 UIAccess 用于辅助功能场景，不能据此覆盖 Windows 登录或 UAC 安全桌面。详见 [Windows UIAccess 说明](https://learn.microsoft.com/en-us/windows/win32/winauto/uiauto-securityoverview)。
+
 ## 注意事项
 
 ### 窗口检测诊断

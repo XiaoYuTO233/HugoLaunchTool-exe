@@ -107,6 +107,14 @@ namespace {
 			Check(CreateProcessW(executable, command.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr,
 				&startup, &process) != FALSE, "start actual application");
 			Wait([&] { panel = Find(process.dwProcessId, L"#32770"); return panel != nullptr; }, "main panel was created");
+			HANDLE token = nullptr;
+			Check(OpenProcessToken(process.hProcess, TOKEN_QUERY, &token) != FALSE, "query actual application token");
+			DWORD enabled = 0, bytes = 0;
+			const BOOL queried = GetTokenInformation(token, TokenUIAccess, &enabled, sizeof(enabled), &bytes);
+			CloseHandle(token);
+			Check(queried != FALSE, "read actual UIAccess flag");
+			Wait([&] { return Text(GetDlgItem(panel, IDC_LAUNCH_UIACCESS)) ==
+				(enabled ? L"UIAccess：已启用" : L"UIAccess：未启用"); }, "UIAccess label matches the real process token");
 		}
 		~App() {
 			if (!process.hProcess) return;

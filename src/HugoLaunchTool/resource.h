@@ -22,6 +22,7 @@
 #define IDC_LAUNCH_STARTUP              1015
 #define IDC_LAUNCH_DIAGNOSE_WINDOWS     1016
 #define IDC_LAUNCH_AUTO_BALL            1017
+#define IDC_LAUNCH_UIACCESS             1018
 
 // Next default values for new objects
 // 
@@ -29,7 +30,7 @@
 #ifndef APSTUDIO_READONLY_SYMBOLS
 #define _APS_NEXT_RESOURCE_VALUE        105
 #define _APS_NEXT_COMMAND_VALUE         40001
-#define _APS_NEXT_CONTROL_VALUE         1018
+#define _APS_NEXT_CONTROL_VALUE         1019
 #define _APS_NEXT_SYMED_VALUE           101
 #endif
 #endif
