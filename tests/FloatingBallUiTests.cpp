@@ -383,8 +383,13 @@ namespace {
 			Wait([&] { return IsWindowEnabled(button) && Text(button) == label; }, "login task button reflects the actual task state");
 		}
 		catch (...) {
-			std::wcerr << L"Expected button: " << label << L", actual: " << Text(button)
-				<< L", details: " << Text(GetDlgItem(app.panel, IDC_LAUNCH_DETAILS)) << L'\n';
+			const auto details = L"Expected button: " + std::wstring(label) + L", actual: " + Text(button) +
+				L", details: " + Text(GetDlgItem(app.panel, IDC_LAUNCH_DETAILS));
+			const int length = static_cast<int>(details.size());
+			const int bytes = WideCharToMultiByte(CP_UTF8, 0, details.data(), length, nullptr, 0, nullptr, nullptr);
+			std::string utf8(bytes, '\0');
+			WideCharToMultiByte(CP_UTF8, 0, details.data(), length, utf8.data(), bytes, nullptr, nullptr);
+			std::cerr << utf8 << '\n';
 			throw;
 		}
 	}

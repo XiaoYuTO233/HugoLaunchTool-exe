@@ -201,7 +201,7 @@ namespace HugoLaunchTool {
 					ConfirmClose();
 					return TRUE;
 				case WM_ACTIVATE:
-					if (LOWORD(wParam) != WA_INACTIVE && !closing_) RefreshStartupTask();
+					if (LOWORD(wParam) != WA_INACTIVE && !closing_ && !choosingAction_) RefreshStartupTask();
 					return FALSE;
 				case WM_DESTROY:
 					instance_.Unpublish(window_);
