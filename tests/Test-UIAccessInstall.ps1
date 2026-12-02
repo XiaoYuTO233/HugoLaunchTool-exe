@@ -106,23 +106,32 @@ function Read-RunValue([string]$Name) {
 
 function Test-MigrationRollback {
     if ($env:GITHUB_ACTIONS -ne 'true') { return }
-    $originalAcl = Get-Acl -LiteralPath $runKey
-    $blockedAcl = Get-Acl -LiteralPath $runKey
-    $principal = [Security.Principal.SecurityIdentifier]::new($loginSid)
-    $deny = [Security.AccessControl.RegistryAccessRule]::new(
-        $principal, [Security.AccessControl.RegistryRights]::SetValue, [Security.AccessControl.AccessControlType]::Deny)
-    $blockedAcl.AddAccessRule($deny)
+    $access = [Security.AccessControl.RegistryRights]::ReadPermissions -bor [Security.AccessControl.RegistryRights]::ChangePermissions
+    $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey(
+        $runKey.Substring(6), [Microsoft.Win32.RegistryKeyPermissionCheck]::ReadWriteSubTree, $access)
+    if (-not $key) { throw 'Could not open the test Run key for ACL changes.' }
     try {
-        Set-Acl -LiteralPath $runKey -AclObject $blockedAcl
-        $errorCode = Invoke-LoginTaskCommand "--startup-task=enable:$loginSid"
-        if ($errorCode -ne 5 -or (Read-RunValue 'HugoLaunchTool') -ne $savedLegacyCommand -or
-            (Get-ScheduledTask -TaskName $loginTaskName -TaskPath '\' -ErrorAction SilentlyContinue)) {
-            throw "Migration did not roll back after denial deleting the old Run value (exit code $errorCode)."
+        $sections = [Security.AccessControl.AccessControlSections]::Access
+        $originalAcl = $key.GetAccessControl($sections).GetSecurityDescriptorBinaryForm()
+        $blockedAcl = $key.GetAccessControl($sections)
+        $principal = [Security.Principal.SecurityIdentifier]::new($loginSid)
+        $deny = [Security.AccessControl.RegistryAccessRule]::new(
+            $principal, [Security.AccessControl.RegistryRights]::SetValue, [Security.AccessControl.AccessControlType]::Deny)
+        $blockedAcl.AddAccessRule($deny)
+        try {
+            $key.SetAccessControl($blockedAcl)
+            $errorCode = Invoke-LoginTaskCommand "--startup-task=enable:$loginSid"
+            if ($errorCode -ne 5 -or (Read-RunValue 'HugoLaunchTool') -ne $savedLegacyCommand -or
+                (Get-ScheduledTask -TaskName $loginTaskName -TaskPath '\' -ErrorAction SilentlyContinue)) {
+                throw "Migration did not roll back after denial deleting the old Run value (exit code $errorCode)."
+            }
+            Write-Host 'PASS: a failed legacy deletion rolls back the new task and preserves the old command.'
+        } finally {
+            $restoreAcl = $key.GetAccessControl($sections)
+            $restoreAcl.SetSecurityDescriptorBinaryForm($originalAcl, $sections)
+            $key.SetAccessControl($restoreAcl)
         }
-        Write-Host 'PASS: a failed legacy deletion rolls back the new task and preserves the old command.'
-    } finally {
-        Set-Acl -LiteralPath $runKey -AclObject $originalAcl
-    }
+    } finally { $key.Dispose() }
 }
 
 function Test-LoginTask([string]$Executable) {
