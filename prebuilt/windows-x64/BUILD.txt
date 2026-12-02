@@ -1,5 +1,5 @@
-Built from source commit: 29c3aa6db9812bc9cb26bb530355fa488dea9905
-Windows build and test run: https://github.com/XiaoYuTO233/HugoLaunchTool-exe/actions/runs/46712003435
+Built from source commit: a93feca70a601707895bf55fbac98cde6a662deb
+Windows build and test run: https://github.com/XiaoYuTO233/HugoLaunchTool-exe/actions/runs/46815944704
 Platform: x64, MSVC v143, Release
-Executable SHA-256: fb781d7071604914e3ca76dbce0b6265c5c66d465f54c7817b0199441a70a2b9
-Package SHA-256: 6601648c4c5c51274101667e579c21febdd6c15de876fc254b8e227ae5efd489
+Executable SHA-256: efde771f0446e63556090ecb876ffa45d4aec038d6e394488119ea9f40a423da
+Package SHA-256: 3f5b349fbf2cc7c13d1d4e08b8ab80fe5dfea5047ac591bbfbd73e0e2cf3497d
