@@ -105,6 +105,8 @@ int WINAPI wWinMain(_In_ HINSTANCE hInstance,
 	_In_ int nShowCmd)
 {
 	wstring cmdLine = lpCmdLine ? lpCmdLine : L"";
+	PanelHandoff panelHandoff;
+	if (const auto error = ParsePanelHandoff(cmdLine, panelHandoff)) return static_cast<int>(error);
 	if (const auto error = PrepareUiAccessHandoff(cmdLine)) {
 		const auto message = L"UIAccess 进程交接失败（Windows 错误码 " + std::to_wstring(error) + L"）";
 		MessageBoxW(nullptr, message.c_str(), L"HugoLaunchTool", MB_OK | MB_ICONWARNING);
@@ -114,7 +116,7 @@ int WINAPI wWinMain(_In_ HINSTANCE hInstance,
 	try {
 		if (panelLaunch) {
 			EnableDpiAwareness();
-			return RunLaunchPanel(hInstance, nShowCmd, *panelLaunch);
+			return RunLaunchPanel(hInstance, nShowCmd, *panelLaunch, panelHandoff);
 		}
 		console.attach();
 		try {
@@ -155,7 +157,7 @@ int WINAPI wWinMain(_In_ HINSTANCE hInstance,
 			return PrintResult({ message, {}, true });
 		}
 		EnableDpiAwareness();
-		if (graphicalMonitor) return RunLaunchPanel(hInstance, nShowCmd, { action });
+		if (graphicalMonitor) return RunLaunchPanel(hInstance, nShowCmd, { action, PanelLaunchMode::Normal, true }, panelHandoff);
 
 		const OperationLock operationLock;
 		if (operationLock.Error()) return PrintResult({ FormatOperationError(*operationLock.Error()), {}, true });

@@ -24,7 +24,7 @@
       <AdditionalIncludeDirectories>$(MSBuildProjectDirectory)\..\src\HugoLaunchTool;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <RuntimeLibrary>MultiThreaded</RuntimeLibrary>
     </ClCompile>
-    <Link><SubSystem>Console</SubSystem><AdditionalDependencies>User32.lib;Advapi32.lib;Shell32.lib;Wintrust.lib;%(AdditionalDependencies)</AdditionalDependencies></Link>
+    <Link><SubSystem>Console</SubSystem><AdditionalDependencies>User32.lib;Advapi32.lib;Ole32.lib;Shell32.lib;Wintrust.lib;%(AdditionalDependencies)</AdditionalDependencies></Link>
   </ItemDefinitionGroup>
   <ItemGroup>
     <ClCompile Include="UiAccessLaunchTests.cpp" />

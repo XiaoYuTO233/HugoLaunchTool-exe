@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <filesystem>
 #include <iostream>
+#include <memory>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -150,17 +151,22 @@ namespace {
 		}
 	};
 
+	HANDLE StartApp(const wchar_t* executable, const wchar_t* arguments, const wchar_t* verb = nullptr) {
+		SHELLEXECUTEINFOW startup{};
+		startup.cbSize = sizeof(startup); startup.fMask = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC;
+		startup.lpVerb = verb;
+		startup.lpFile = executable;
+		startup.lpParameters = std::filesystem::path(executable).extension() == L".lnk" ? nullptr : arguments;
+		startup.nShow = SW_SHOWNORMAL;
+		Check(ShellExecuteExW(&startup) != FALSE && startup.hProcess, "start actual application through Windows shell");
+		return startup.hProcess;
+	}
+
 	struct App {
 		PROCESS_INFORMATION process{};
 		HWND panel = nullptr;
-		explicit App(const wchar_t* executable, const wchar_t* arguments = L"--gui") {
-			SHELLEXECUTEINFOW startup{};
-			startup.cbSize = sizeof(startup); startup.fMask = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC;
-			startup.lpFile = executable;
-			startup.lpParameters = std::filesystem::path(executable).extension() == L".lnk" ? nullptr : arguments;
-			startup.nShow = SW_SHOWNORMAL;
-			Check(ShellExecuteExW(&startup) != FALSE && startup.hProcess, "start actual application through Windows shell");
-			process.hProcess = startup.hProcess;
+		explicit App(const wchar_t* executable, const wchar_t* arguments = L"--gui", const wchar_t* verb = nullptr) {
+			process.hProcess = StartApp(executable, arguments, verb);
 			process.dwProcessId = GetProcessId(process.hProcess);
 			Wait([&] { panel = Find(process.dwProcessId, L"#32770"); return panel != nullptr; }, "main panel was created");
 			HANDLE token = nullptr;
@@ -347,6 +353,29 @@ namespace {
 		PostMessageW(app.panel, WM_CLOSE, 0, 0);
 		app.Exited();
 	}
+	void CheckDuplicateExited(HANDLE process) {
+		const DWORD pid = GetProcessId(process);
+		Check(pid != 0, "read duplicate process ID");
+		Wait([&] { return WaitForSingleObject(process, 0) == WAIT_OBJECT_0; }, "duplicate launch returned");
+		DWORD result = 1;
+		Check(GetExitCodeProcess(process, &result) && result == 0, "duplicate launch exits successfully");
+		Check(!Find(pid, L"#32770"), "duplicate launch has no remaining panel");
+	}
+	void SingleInstanceSession(const wchar_t* executable) {
+		App app(executable, L"--gui-tray");
+		const HWND original = app.panel;
+		const std::unique_ptr<void, decltype(&CloseHandle)> first(StartApp(executable, L"--gui-tray"), CloseHandle);
+		const std::unique_ptr<void, decltype(&CloseHandle)> second(StartApp(executable, L"--gui-tray"), CloseHandle);
+		CheckDuplicateExited(first.get());
+		CheckDuplicateExited(second.get());
+		Check(!Visible(original), "duplicate silent launches leave the existing panel hidden");
+
+		const std::unique_ptr<void, decltype(&CloseHandle)> manual(StartApp(executable, L"--gui"), CloseHandle);
+		CheckDuplicateExited(manual.get());
+		Wait([&] { return Visible(original); }, "a manual launch opens the first instance");
+		PostMessageW(original, WM_CLOSE, 0, 0);
+		app.Exited();
+	}
 	void ExistingLockSession(const wchar_t* executable) {
 		Lock lock; lock.Show();
 		App app(executable);
@@ -388,6 +417,34 @@ namespace {
 		Send(OwnedDialog(query.window), WM_COMMAND, MAKEWPARAM(IDC_LAUNCH_CLOSE_EXIT, BN_CLICKED));
 		Wait([&] { return WaitForSingleObject(process, 0) == WAIT_OBJECT_0; }, "UIAccess successor cleanly stopped monitoring and exited");
 	}
+
+	void SilentTakeoverSession(const wchar_t* portable, const wchar_t* installed) {
+		App original(portable);
+		Wait([&] { return Visible(original.panel); }, "original panel visible before silent takeover");
+		Check(Text(GetDlgItem(original.panel, IDC_LAUNCH_PERMISSION)) == L"权限：管理员", "takeover test starts with an administrator");
+		Send(GetDlgItem(original.panel, IDC_LAUNCH_MONITOR), BM_CLICK);
+		Wait([&] { return Text(GetDlgItem(original.panel, IDC_LAUNCH_MONITOR_STATUS)).find(L"运行中") != std::wstring::npos; },
+			"original monitoring was explicitly enabled");
+		PostMessageW(original.panel, WM_SYSCOMMAND, SC_MINIMIZE, 0);
+		Wait([&] { return !Visible(original.panel); }, "original panel is in the tray");
+
+		App successor(installed, L"--gui-tray", L"runas");
+		original.Exited();
+		Check(Text(GetDlgItem(successor.panel, IDC_LAUNCH_UIACCESS)) == L"UIAccess：已启用" &&
+			Text(GetDlgItem(successor.panel, IDC_LAUNCH_PERMISSION)) == L"权限：管理员", "silent successor has both required permissions");
+		Wait([&] { return Text(GetDlgItem(successor.panel, IDC_LAUNCH_MONITOR_STATUS)).find(L"运行中") != std::wstring::npos; },
+			"silent successor resumes manually enabled monitoring");
+		Check(!Visible(successor.panel), "silent takeover keeps the original tray state");
+		const std::unique_ptr<void, decltype(&CloseHandle)> duplicate(StartApp(installed, L"--gui-tray", L"runas"), CloseHandle);
+		CheckDuplicateExited(duplicate.get());
+		Check(!Visible(successor.panel), "the signed instance is not replaced by another identical launch");
+		successor.OpenFromTray();
+		Send(GetDlgItem(successor.panel, IDC_LAUNCH_MONITOR), BM_CLICK);
+		Wait([&] { return Text(GetDlgItem(successor.panel, IDC_LAUNCH_MONITOR_STATUS)) == L"监控：已停止"; },
+			"resumed monitoring can be stopped");
+		PostMessageW(successor.panel, WM_CLOSE, 0, 0);
+		successor.Exited();
+	}
 }
 
 int wmain(int argc, wchar_t** argv) {
@@ -398,6 +455,7 @@ int wmain(int argc, wchar_t** argv) {
 		SettingsGuard settings;
 		if (argc == 4 && std::wstring(argv[2]) == L"--handoff") {
 			HandoffSession(argv[1], argv[3]);
+			SilentTakeoverSession(argv[1], argv[3]);
 			std::cout << "PASS: " << checks << " UIAccess handoff checks\n";
 			return 0;
 		}
@@ -405,6 +463,7 @@ int wmain(int argc, wchar_t** argv) {
 		TraySession(argv[1]);
 		ExistingLockSession(argv[1]);
 		if (std::filesystem::path(argv[1]).extension() != L".lnk") {
+			SingleInstanceSession(argv[1]);
 			SilentTraySession(argv[1], false);
 			SilentTraySession(argv[1], true);
 			SilentTrayWithBallDisabled(argv[1], settings);

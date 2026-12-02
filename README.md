@@ -1,5 +1,7 @@
 # HugoLaunchTool
 
+[简体中文](README.zh-CN.md)
+
 Windows desktop panel for managing Seewo service processes. The repository includes the full C++ source, vendored WinUtils dependencies, build script, documentation, and prebuilt Windows x64 executable/package.
 
 Status and diagnostics stay in the current application or console window; no log files are written.
@@ -20,4 +22,4 @@ On Windows with Visual Studio Build Tools installed, run `build.ps1` from this d
 
 See [`docs/HugoLaunchTool.md`](docs/HugoLaunchTool.md) for details.
 
-Pending development and handoff notes for administrator startup at login and silent tray startup are tracked in [`ToDo.md`](ToDo.md).
+The current source supports manual tray startup with `HugoLaunchTool.exe --gui-tray`. See [`ToDo.md`](ToDo.md) for development status and login startup plans.

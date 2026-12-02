@@ -12,6 +12,25 @@ int wmain() {
 		check(QueryUiAccess(nullptr).error != 0, "invalid process handle is reported");
 		std::wstring regular = L"--gui-monitor";
 		check(PrepareUiAccessHandoff(regular) == 0 && regular == L"--gui-monitor", "ordinary arguments are preserved");
+		PanelHandoff handoff;
+		check(ParsePanelHandoff(regular, handoff) == 0 && !handoff.previousPid && regular == L"--gui-monitor",
+			"ordinary arguments require no handoff");
+		std::wstring admin = L"--gui-monitor --panel-handoff=admin:1:{373859A9-CCE9-435E-8E1F-CE4E158C9998}";
+		check(ParsePanelHandoff(admin, handoff) == 0 && handoff.previousPid == 1 && handoff.requireAdministrator &&
+			!handoff.requireUiAccess && admin == L"--gui-monitor", "administrator handoff requires an elevated successor");
+		std::wstring uiAccess = L"--gui-monitor --panel-handoff=ui:1:{373859A9-CCE9-435E-8E1F-CE4E158C9998}";
+		check(ParsePanelHandoff(uiAccess, handoff) == 0 && handoff.requireUiAccess && handoff.requireAdministrator,
+			"monitor handoff checks both UIAccess and administrator rights");
+		for (const auto text : { L"--gui --panel-handoff=admin:1:{373859A9-CCE9-435E-8E1F-CE4E158C9998}",
+			L"--gui --panel-handoff=ui:0:{373859A9-CCE9-435E-8E1F-CE4E158C9998}",
+			L"--gui --panel-handoff=ui:1:bad-id",
+			L"--gui --panel-handoff=ui:1:{373859A9-CCE9-435E-8E1F-CE4E158C9998} --gui" }) {
+			std::wstring arguments(text);
+			check(ParsePanelHandoff(arguments, handoff) == ERROR_INVALID_PARAMETER, "invalid successor handoff is rejected");
+		}
+		if (!token.enabled && IsProcessElevated()) {
+			check(WaitForPanelHandoff(handoff) == ERROR_PRIVILEGE_NOT_HELD, "UIAccess is checked before redirecting the existing panel");
+		}
 		for (const auto text : { L"--gui --uiaccess-parent=0", L"--gui --uiaccess-parent=-1",
 			L"--gui --uiaccess-parent=4294967296", L"--gui --uiaccess-parent=1 --uiaccess-parent=2" }) {
 			std::wstring arguments(text);
