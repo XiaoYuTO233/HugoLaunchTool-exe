@@ -14,7 +14,6 @@
 #define IDC_LAUNCH_START                1007
 #define IDC_LAUNCH_SUMMARY              1008
 #define IDC_LAUNCH_DETAILS              1009
-#define IDC_LAUNCH_OPEN_LOG             1010
 #define IDC_LAUNCH_STATUS_GROUP         1011
 #define IDC_LAUNCH_DETAILS_LABEL        1012
 #define IDC_LAUNCH_CLOSE_TO_TRAY        1013

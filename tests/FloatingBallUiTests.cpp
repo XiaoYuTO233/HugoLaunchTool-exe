@@ -181,6 +181,10 @@ namespace {
 	void VisibleSession(const wchar_t* executable) {
 		App app(executable);
 		Wait([&] { return Visible(app.panel); }, "normal startup displays existing panel");
+		Check(GetDlgItem(app.panel, 1010) == nullptr, "old Open Log button is removed");
+		Send(GetDlgItem(app.panel, IDC_LAUNCH_DIAGNOSE_WINDOWS), BM_CLICK);
+		Wait([&] { return Text(GetDlgItem(app.panel, IDC_LAUNCH_SUMMARY)) == L"窗口检测诊断完成"; }, "diagnostic status remains visible in panel");
+		Check(Text(GetDlgItem(app.panel, IDC_LAUNCH_DETAILS)).find(L"窗口检测诊断：") != std::wstring::npos, "diagnostic details are displayed without a log file");
 		Check(!Visible(app.Ball()), "no floating ball without lock");
 		if (Text(GetDlgItem(app.panel, IDC_LAUNCH_PERMISSION)) == L"权限：管理员") {
 			Send(GetDlgItem(app.panel, IDC_LAUNCH_MONITOR), BM_CLICK);

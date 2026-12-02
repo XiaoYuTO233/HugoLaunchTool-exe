@@ -35,16 +35,20 @@ jobs:
         shell: pwsh
         run: |
           $program = (Resolve-Path ./build/${{ matrix.platform }}/Release/HugoLaunchTool.exe).Path
+          Set-Content (Join-Path (Split-Path $program) 'HugoLaunchTool.log') 'legacy application log'
           & ./build/tests/${{ matrix.platform }}/FloatingBallUiTests.exe $program
           if ($LASTEXITCODE -ne 0) { throw "Floating ball GUI tests failed: $LASTEXITCODE" }
-      - name: Smoke test diagnostic command
+          if (Test-Path (Join-Path (Split-Path $program) 'HugoLaunchTool.log')) { throw 'Legacy log was not removed' }
+      - name: Verify commands create no log files
         shell: pwsh
         run: |
           $program = Resolve-Path ./build/${{ matrix.platform }}/Release/HugoLaunchTool.exe
-          $process = Start-Process $program -ArgumentList '--diagnose-windows' -Wait -PassThru
-          if ($process.ExitCode -ne 0) { throw "Diagnostic command failed: $($process.ExitCode)" }
-          $log = Get-Content ./build/${{ matrix.platform }}/Release/HugoLaunchTool.log -Raw -Encoding utf8
-          if (-not $log.Contains('窗口检测诊断：')) { throw 'Diagnostic report missing from UTF-8 log' }
+          foreach ($case in @(@('--diagnose-windows', 0), @('--help', 0), @('--unknown-option', 1))) {
+            $process = Start-Process $program -ArgumentList $case[0] -Wait -PassThru
+            if ($process.ExitCode -ne $case[1]) { throw "Unexpected exit code for $($case[0]): $($process.ExitCode)" }
+          }
+          $logs = @(Get-ChildItem (Split-Path $program) -Filter '*.log' -File -Recurse)
+          if ($logs.Count -ne 0 -or (Test-Path (Join-Path (Split-Path $program) 'log.txt'))) { throw 'Application created a log file' }
       - uses: actions/upload-artifact@v4
         with:
           name: HugoLaunchTool-${{ matrix.platform }}

@@ -1,5 +1,4 @@
 ﻿#include "WinUtils/WinUtils.h"
-#include "WinUtils/Logger.h"
 #include "WinUtils/StrConvert.h"
 
 #include "LaunchPanel.h"
@@ -34,8 +33,7 @@ namespace HugoLaunchTool {
 		constexpr UINT_PTR kLockTimer = 2;
 		constexpr UINT_PTR kTopmostTimer = 3;
 		constexpr UINT kServiceRefreshMs = 3000;
-		constexpr std::size_t kHistoryLimit = 16000;
-		constexpr wchar_t kLogFileName[] = L"HugoLaunchTool.log";
+		constexpr std::size_t kHistoryLimit = 1'000'000;
 		constexpr wchar_t kSettingsKey[] = L"Software\\HugoLaunchTool";
 		constexpr wchar_t kAutoBallSetting[] = L"AutomaticLockBall";
 		constexpr wchar_t kBallPositionSetting[] = L"FloatingBallPosition";
@@ -83,7 +81,7 @@ namespace HugoLaunchTool {
 		constexpr std::array kLayoutControls{
 			IDC_LAUNCH_STATUS_GROUP, IDC_LAUNCH_PERMISSION, IDC_LAUNCH_SERVICE,
 			IDC_LAUNCH_MONITOR_STATUS, IDC_LAUNCH_SUMMARY, IDC_LAUNCH_DETAILS_LABEL,
-			IDC_LAUNCH_DETAILS, IDC_LAUNCH_OPEN_LOG, IDC_LAUNCH_STARTUP, IDC_LAUNCH_KILL,
+			IDC_LAUNCH_DETAILS, IDC_LAUNCH_STARTUP, IDC_LAUNCH_KILL,
 			IDC_LAUNCH_MONITOR, IDC_LAUNCH_RESTART, IDC_LAUNCH_START, IDC_LAUNCH_DIAGNOSE_WINDOWS,
 			IDC_LAUNCH_AUTO_BALL, IDC_LAUNCH_UIACCESS
 		};
@@ -250,6 +248,10 @@ namespace HugoLaunchTool {
 					auto& position = initialControls_[i];
 					GetWindowRect(GetDlgItem(window_, kLayoutControls[i]), &position);
 					MapWindowPoints(HWND_DESKTOP, window_, reinterpret_cast<POINT*>(&position), 2);
+				}
+				SendDlgItemMessageW(window_, IDC_LAUNCH_DETAILS, EM_SETLIMITTEXT, kHistoryLimit, 0);
+				if (const auto error = RemoveLegacyLogFile()) {
+					AppendActivity({ L"无法删除旧日志文件", L"Windows 错误码 " + std::to_wstring(error), true });
 				}
 				elevated_ = WinUtils::IsCurrentProcessAdmin();
 				SetDlgItemTextW(window_, IDC_LAUNCH_UIACCESS, UiAccessStatus().c_str());
@@ -523,7 +525,7 @@ namespace HugoLaunchTool {
 						x += dx * column / columns;
 						controlWidth += dx * (column + 1) / columns - dx * column / columns;
 					}
-					else if (id == IDC_LAUNCH_OPEN_LOG || id == IDC_LAUNCH_UIACCESS) {
+					else if (id == IDC_LAUNCH_UIACCESS) {
 						x += dx;
 						y += dy;
 					}
@@ -542,10 +544,6 @@ namespace HugoLaunchTool {
 				if (command == IDC_LAUNCH_AUTO_BALL) { ToggleAutomaticBall(); return true; }
 				if (command == IDCANCEL) {
 					ConfirmClose();
-					return true;
-				}
-				if (command == IDC_LAUNCH_OPEN_LOG) {
-					OpenLog();
 					return true;
 				}
 				if (command == IDC_LAUNCH_STARTUP) {
@@ -691,7 +689,7 @@ namespace HugoLaunchTool {
 						OperationMessage message;
 						try {
 							const auto scan = ScanTopLevelWindows();
-							message = { L"窗口检测诊断完成，完整报告请查看日志", FormatWindowDiagnostics(scan),
+							message = { L"窗口检测诊断完成", FormatWindowDiagnostics(scan),
 								scan.enumerationError != ERROR_SUCCESS || scan.dpiError != ERROR_SUCCESS };
 						}
 						catch (const std::exception& error) { message = ExceptionMessage(error); }
@@ -801,7 +799,6 @@ namespace HugoLaunchTool {
 					const bool canRun = active_ == PanelAction::None || (monitoring && button.action != PanelAction::Kill);
 					EnableWindow(GetDlgItem(window_, button.id), canSelect && canRun);
 				}
-				EnableWindow(GetDlgItem(window_, IDC_LAUNCH_OPEN_LOG), !closing_);
 				EnableWindow(GetDlgItem(window_, IDC_LAUNCH_STARTUP), !closing_);
 				EnableWindow(GetDlgItem(window_, IDC_LAUNCH_DIAGNOSE_WINDOWS), !closing_ && !diagnosticWorker_.joinable());
 				EnableWindow(GetDlgItem(window_, IDC_LAUNCH_AUTO_BALL), !closing_);
@@ -813,8 +810,6 @@ namespace HugoLaunchTool {
 				SetDlgItemTextW(window_, IDC_LAUNCH_SUMMARY, result.summary.c_str());
 				std::wstring entry = result.summary;
 				if (!result.details.empty()) entry += L"\r\n" + result.details;
-				if (result.failed) WinUtils::WuLog::Error(entry);
-				else WinUtils::WuLog::Info(entry);
 				if (!history_.empty()) history_ += L"\r\n\r\n";
 				history_ += entry;
 				if (history_.size() > kHistoryLimit) {
@@ -858,25 +853,6 @@ namespace HugoLaunchTool {
 				AppendActivity(enable
 					? OperationMessage{ L"已设置开机自启动", L"当前 Windows 用户登录后会打开 HugoLaunchTool 面板。", false }
 					: OperationMessage{ L"已关闭开机自启动", {}, false });
-			}
-
-			void OpenLog() {
-				if (closing_) return;
-				const auto path = WinUtils::GetCurrentProcessDir() + kLogFileName;
-				SHELLEXECUTEINFOW request{};
-				request.cbSize = sizeof(request);
-				request.fMask = SEE_MASK_FLAG_NO_UI;
-				request.hwnd = window_;
-				request.lpVerb = L"open";
-				request.lpFile = path.c_str();
-				request.nShow = SW_SHOWNORMAL;
-				if (!ShellExecuteExW(&request)) {
-					const DWORD error = GetLastError();
-					const auto detail = path + L"\r\nWindows 错误码 " + std::to_wstring(error)
-						+ L"：" + WinUtils::GetWindowsErrorMsg(error);
-					const bool missing = error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND;
-					AppendActivity({ missing ? L"没有找到日志文件" : L"无法打开日志", detail, true });
-				}
 			}
 
 			void ConfirmClose() {
