@@ -19,7 +19,7 @@ WinUtils 取自 [HugoUtils 的固定版本](https://github.com/HugoWidget/HugoUt
 ## 项目简介
 
 - HugoLaunchTool 是 Windows 上的希沃进程与服务管理工具，提供图形面板和命令行入口。执行进程或服务操作时需要管理员授权。
-- 所有操作均会写入日志文件 `HugoLaunchTool.log`，便于问题排查。
+- 工作状态与诊断仅显示在当前面板或命令行窗口中，不导出日志文件，退出后不保留运行记录。
 
 ## 核心功能
 
@@ -29,7 +29,7 @@ WinUtils 取自 [HugoUtils 的固定版本](https://github.com/HugoWidget/HugoUt
 - **重启服务**（`restart`）先处理目标进程，再尝试启动核心服务，并分别报告两个阶段的结果。
 - **高 DPI 适配**：启用 Per-Monitor DPI Awareness V2，界面在高分屏下显示正常；
 - **锁屏悬浮球**：自动检测标题为「希沃管家」的全屏窗口，显示可拖动的悬浮球，点击展开操作面板；
-- **日志记录**：基于内置 `Logger` 模块，默认输出到 `HugoLaunchTool.log`。
+- **窗口内状态**：操作结果、失败细节和窗口诊断保留在当前窗口内，不写入磁盘日志。
 
 ### 目标进程与服务
 
@@ -111,6 +111,8 @@ HugoLaunchTool.exe -h
 
 Windows 的正规 UIAccess 部署要求清单声明、目标电脑信任的 Authenticode 代码签名，以及 Program Files 等受保护安装目录；仅以管理员运行或改动清单不等于已经开启。微软将 UIAccess 用于辅助功能场景，不能据此覆盖 Windows 登录或 UAC 安全桌面。详见 [Windows UIAccess 说明](https://learn.microsoft.com/en-us/windows/win32/winauto/uiauto-securityoverview)。
 
+HugoLock 的无证书实现使用不同的运行时路径：先要求管理员权限，再调用 `UIAccess::RequireUIAccess()` 创建具有 UIAccess 标志的进程令牌并重启自身，然后执行置顶逻辑。当前 HugoLaunchTool 仅显示实际标志，尚未接入这条权限获取路径。参考 [HugoLock 启动流程](https://github.com/HugoWidget/HugoProgs/blob/master/src/HugoLock/HugoLock.cpp) 与 [HugoUtils UIAccess 实现](https://github.com/HugoWidget/HugoUtils/blob/03862e036180cf2a3065fede72224c9184ae4042/src/WinUtils/UIAccess.cpp)。
+
 ## 注意事项
 
 ### 窗口检测诊断
@@ -121,7 +123,7 @@ Windows 的正规 UIAccess 部署要求清单声明、目标电脑信任的 Auth
 HugoLaunchTool.exe --diagnose-windows
 ```
 
-程序对当前桌面的顶层窗口进行一次只读扫描，不需要管理员权限，也不会启动或终止希沃进程。面板在后台线程执行扫描，期间仍可操作；报告显示在操作详情，并完整写入程序目录下的 UTF-8 `HugoLaunchTool.log`。详情区域有长度限制，完整结果以日志为准。不要通过窗口类名 `EWinLock` 识别窗口。
+程序对当前桌面的顶层窗口进行一次只读扫描，不需要管理员权限，也不会启动或终止希沃进程。面板在后台线程执行扫描，期间仍可操作；结果仅显示在窗口的操作详情中，不创建或追加日志文件，关闭程序后清除。窗口类名仅作诊断信息，不替代标题识别。
 
 诊断报告包含 HWND、PID、标题、窗口类、可获取的进程路径、可见/最小化/置顶/DWM 隐藏状态、窗口矩形、显示器名称和完整屏幕矩形，并说明每个窗口匹配或被排除的原因。无法读取进程路径会记录 Windows 错误码，不会因此排除窗口。程序自身的窗口会被排除且不读取标题。
 
@@ -145,7 +147,7 @@ build\tests\x64\FloatingBallUiTests.exe build\x64\Release\HugoLaunchTool.exe
 ### 运行说明
 
 - 图形面板和命令行共用操作锁。同时只能有一个实例执行进程或服务操作。遇到占用提示时，可以在原面板、托盘或控制台停止监控，或等当前操作完成后重试。
-- 日志默认以 UTF-8 写入可执行文件目录下的 `HugoLaunchTool.log`，也可通过面板上的「打开日志」查看。
+- 已移除「打开日志」入口和日志导出。启动时会尝试删除程序目录内旧版的 `HugoLaunchTool.log`，不会删除其他文件；若因权限不足无法删除，仅在当前窗口提示错误码。
 
 ## 许可证
 

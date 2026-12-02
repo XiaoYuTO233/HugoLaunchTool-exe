@@ -93,6 +93,8 @@ namespace HugoLaunchTool {
 	};
 
 	ProcessResult StopSeewoProcesses();
+	// Remove only this application's known legacy log; never create a replacement.
+	DWORD RemoveLegacyLogFile();
 	ServiceStartResult StartSeewoService();
 	ServiceStatusResult QuerySeewoServiceStatus();
 	RestartResult RestartSeewo();

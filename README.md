@@ -2,6 +2,8 @@
 
 Windows desktop panel for managing Seewo service processes. The repository includes the full C++ source, vendored WinUtils dependencies, build script, documentation, and prebuilt Windows x64 executable/package.
 
+Status and diagnostics stay in the current application or console window; no log files are written.
+
 ## Download
 
 - [Windows x64 EXE](https://github.com/XiaoYuTO233/HugoLaunchTool-exe/raw/refs/heads/main/prebuilt/windows-x64/HugoLaunchTool.exe)

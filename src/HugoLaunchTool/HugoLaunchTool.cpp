@@ -19,7 +19,6 @@
 
 #include "WinUtils/WinUtils.h"
 #include "WinUtils/Console.h"
-#include "WinUtils/Logger.h"
 #include "WinUtils/CmdParser.h"
 #include "WinUtils/StrConvert.h"
 
@@ -42,44 +41,15 @@ using namespace WinUtils;
 using namespace HugoLaunchTool;
 Console console;
 
-namespace {
-	class LaunchLogFile final : public LogOutputStrategy {
-	public:
-		LaunchLogFile(wstring path, shared_ptr<LogFormatter> formatter)
-			: LogOutputStrategy(move(formatter)), path_(move(path)) {}
-
-		void Output(LogLevel level, wstring_view message) noexcept override {
-			try {
-				auto record = WideToUtf8(GetFormatter()->Format(level, message));
-				record += "\r\n";
-				const HANDLE file = CreateFileW(path_.c_str(), FILE_APPEND_DATA,
-					FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-					nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-				if (file == INVALID_HANDLE_VALUE) return;
-				DWORD written = 0;
-				WriteFile(file, record.data(), static_cast<DWORD>(record.size()), &written, nullptr);
-				CloseHandle(file);
-			}
-			catch (...) {
-				// Keep the operation result available even if its file record cannot be written.
-			}
-		}
-
-	private:
-		wstring path_;
-	};
-}
 
 int PrintResult(const OperationMessage& result) {
 	wstring text = result.summary;
 	if (!result.details.empty()) text += L"\r\n" + result.details;
 	if (result.failed) {
 		wcerr << text << endl;
-		WuLog::Error(text);
 		return 1;
 	}
 	wcout << text << endl;
-	WuLog::Info(text);
 	return 0;
 }
 
@@ -105,7 +75,6 @@ void StartMonitorAndWaitForStop() {
 	if (monitorError) rethrow_exception(monitorError);
 
 	wcout << L"监控已停止" << endl;
-	WuLog::Info(L"Seewo process monitoring stopped");
 }
 
 void PrintHelp() {
@@ -136,11 +105,6 @@ int WINAPI wWinMain(_In_ HINSTANCE hInstance,
 	const wstring cmdLine = lpCmdLine ? lpCmdLine : L"";
 	const auto panelAction = ParsePanelCommand(cmdLine);
 	try {
-		auto& logger = LoggerCore::Inst();
-		const auto formatter = logger.GetDefaultFormatter();
-		logger.AddStrategy<LaunchLogFile>(GetCurrentProcessDir() + L"HugoLaunchTool.log", formatter);
-		logger.AddDebugStrategy(formatter);
-		logger.EnableApartment(DftLogger);
 		if (panelAction) {
 			EnableDpiAwareness();
 			return RunLaunchPanel(hInstance, nShowCmd, *panelAction);
@@ -150,7 +114,10 @@ int WINAPI wWinMain(_In_ HINSTANCE hInstance,
 			console.setLocale();
 		}
 		catch (const runtime_error&) {
-			WuLog::Warn(L"无法使用系统区域设置，命令行将使用默认设置。");
+		}
+
+		if (const auto error = RemoveLegacyLogFile()) {
+			wcerr << L"无法删除旧日志文件，Windows 错误码 " << error << endl;
 		}
 
 		CmdParser parser(true);
@@ -162,7 +129,7 @@ int WINAPI wWinMain(_In_ HINSTANCE hInstance,
 		if (!parseOk) return PrintResult({ L"命令行解析失败", {}, true });
 		if (parser.hasCommand(L"diagnose-windows")) {
 			const auto scan = ScanTopLevelWindows();
-			return PrintResult({ L"窗口检测诊断完成（完整报告同时写入日志）", FormatWindowDiagnostics(scan),
+			return PrintResult({ L"窗口检测诊断完成", FormatWindowDiagnostics(scan),
 				scan.enumerationError != ERROR_SUCCESS || scan.dpiError != ERROR_SUCCESS });
 		}
 		const auto action = ParseConsoleAction(parser);
@@ -200,7 +167,6 @@ int WINAPI wWinMain(_In_ HINSTANCE hInstance,
 		const auto message = L"致命错误：" + ConvertString<wstring>(e.what());
 		if (panelAction) MessageBoxW(nullptr, message.c_str(), L"HugoLaunchTool", MB_OK | MB_ICONERROR);
 		else wcerr << message << endl;
-		WuLog::Error(message);
 		return 1;
 	}
 }

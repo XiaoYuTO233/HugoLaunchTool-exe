@@ -91,6 +91,13 @@ namespace HugoLaunchTool {
 		});
 	}
 
+	DWORD RemoveLegacyLogFile() {
+		const auto path = WinUtils::GetCurrentProcessDir() + L"HugoLaunchTool.log";
+		if (DeleteFileW(path.c_str())) return ERROR_SUCCESS;
+		const auto error = GetLastError();
+		return error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND ? ERROR_SUCCESS : error;
+	}
+
 	ProcessResult StopSeewoProcesses() {
 		ProcessResult result;
 		const HANDLE rawSnapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
