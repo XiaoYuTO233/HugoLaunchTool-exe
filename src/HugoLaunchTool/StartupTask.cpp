@@ -19,6 +19,8 @@ namespace HugoLaunchTool {
 		constexpr wchar_t kVerifiedTrayArguments[] = L"--login-panel-tray";
 		constexpr wchar_t kUnlimited[] = L"PT0S";
 		constexpr std::wstring_view kCommandPrefix = L"--startup-task=";
+		constexpr wchar_t kRunKey[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
+		constexpr wchar_t kRunValue[] = L"HugoLaunchTool";
 
 		struct SchedulerError { DWORD code; };
 
@@ -213,26 +215,27 @@ namespace HugoLaunchTool {
 				start.view().empty() && end.view().empty();
 		}
 
-		bool MatchesAction(ITaskDefinition& definition) {
+		InstalledProgram ReadInstalledAction(ITaskDefinition& definition) {
 			ComPtr<IActionCollection> actions;
 			Check(definition.get_Actions(actions.GetAddressOf()));
 			LONG count = 0;
 			Check(actions->get_Count(&count));
-			if (count != 1) return false;
+			if (count != 1) return {};
 			ComPtr<IAction> action;
 			Check(actions->get_Item(1, action.GetAddressOf()));
 			TASK_ACTION_TYPE type{};
 			Check(action->get_Type(&type));
-			if (type != TASK_ACTION_EXEC) return false;
+			if (type != TASK_ACTION_EXEC) return {};
 			ComPtr<IExecAction> exec;
 			Check(action.As(&exec));
 			Bstr path, arguments, directory;
 			Check(exec->get_Path(path.receive()));
 			Check(exec->get_Arguments(arguments.receive()));
 			Check(exec->get_WorkingDirectory(directory.receive()));
-			if (path.view().empty() || arguments.view() != kLaunchLoginPanel) return false;
-			const auto installed = FindInstalledProgram(path.view());
-			return !installed.error && Equal(directory.view(), installed.directory);
+			if (path.view().empty() || arguments.view() != kLaunchLoginPanel) return {};
+			auto installed = FindInstalledProgram(path.view());
+			if (installed.error || !Equal(directory.view(), installed.directory)) return {};
+			return installed;
 		}
 
 		bool MatchesSettings(ITaskDefinition& definition) {
@@ -253,22 +256,44 @@ namespace HugoLaunchTool {
 				requireIdle == VARIANT_FALSE && requireNetwork == VARIANT_FALSE;
 		}
 
+		bool TaskEnabled(IRegisteredTask& task) {
+			VARIANT_BOOL enabled = VARIANT_FALSE;
+			Check(task.get_Enabled(&enabled));
+			return enabled == VARIANT_TRUE;
+		}
+
+		InstalledProgram ReadConfiguredProgram(IRegisteredTask& task, const std::wstring& sid) {
+			ComPtr<ITaskDefinition> definition;
+			Check(task.get_Definition(definition.GetAddressOf()));
+			if (!MatchesPrincipal(*definition.Get(), sid) || !MatchesTrigger(*definition.Get(), sid) ||
+				!MatchesSettings(*definition.Get())) return {};
+			return ReadInstalledAction(*definition.Get());
+		}
+
 		StartupState ReadTask(ITaskFolder& root, const Bstr& name, const std::wstring& sid) {
 			const auto task = FindTask(root, name);
 			if (!task) return StartupState::Missing;
-			VARIANT_BOOL enabled = VARIANT_FALSE;
-			Check(task->get_Enabled(&enabled));
-			if (enabled != VARIANT_TRUE) return StartupState::Disabled;
-			ComPtr<ITaskDefinition> definition;
-			Check(task->get_Definition(definition.GetAddressOf()));
-			return MatchesPrincipal(*definition.Get(), sid) && MatchesTrigger(*definition.Get(), sid) &&
-				MatchesSettings(*definition.Get()) && MatchesAction(*definition.Get())
-				? StartupState::Enabled : StartupState::Outdated;
+			if (!TaskEnabled(*task.Get())) return StartupState::Disabled;
+			return ReadConfiguredProgram(*task.Get(), sid).error ? StartupState::Outdated : StartupState::Enabled;
 		}
 
-		void RegisterTask(ITaskService& service, ITaskFolder& root, const Bstr& name, const std::wstring& sid) {
-			const auto installed = FindInstalledProgram();
-			if (installed.error) throw SchedulerError{ installed.error };
+		bool HasLegacyRun() {
+			DWORD size = 0;
+			const auto error = RegGetValueW(HKEY_CURRENT_USER, kRunKey, kRunValue, RRF_RT_ANY, nullptr, nullptr, &size);
+			if (error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND) return false;
+			if (error) throw SchedulerError{ static_cast<DWORD>(error) };
+			return true;
+		}
+
+		void RemoveLegacyRun() {
+			const auto error = RegDeleteKeyValueW(HKEY_CURRENT_USER, kRunKey, kRunValue);
+			if (error && error != ERROR_FILE_NOT_FOUND && error != ERROR_PATH_NOT_FOUND) {
+				throw SchedulerError{ static_cast<DWORD>(error) };
+			}
+		}
+
+		void RegisterTask(ITaskService& service, ITaskFolder& root, const Bstr& name, const std::wstring& sid,
+			const InstalledProgram& installed, bool enabled) {
 			const Bstr user(sid);
 			ComPtr<ITaskDefinition> definition;
 			Check(service.NewTask(0, definition.GetAddressOf()));
@@ -299,7 +324,7 @@ namespace HugoLaunchTool {
 
 			ComPtr<ITaskSettings> settings;
 			Check(definition->get_Settings(settings.GetAddressOf()));
-			Check(settings->put_Enabled(VARIANT_TRUE));
+			Check(settings->put_Enabled(enabled ? VARIANT_TRUE : VARIANT_FALSE));
 			Check(settings->put_ExecutionTimeLimit(Bstr(kUnlimited).get()));
 			Check(settings->put_MultipleInstances(TASK_INSTANCES_IGNORE_NEW));
 			Check(settings->put_DisallowStartIfOnBatteries(VARIANT_FALSE));
@@ -315,22 +340,85 @@ namespace HugoLaunchTool {
 				user.variant(), empty, TASK_LOGON_INTERACTIVE_TOKEN, security.variant(), registered.GetAddressOf()));
 		}
 
+		std::wstring CurrentExecutable();
+
+		void ConfigureTask(ITaskService& scheduler, ITaskFolder& root, const Bstr& name,
+			const std::wstring& sid, StartupChange change) {
+			const bool installing = change == StartupChange::Install;
+			const auto installed = installing ? FindInstalledProgram(CurrentExecutable()) : FindInstalledProgram();
+			if (installed.error) throw SchedulerError{ installed.error };
+			const auto previous = FindTask(root, name);
+			const bool wasEnabled = previous && TaskEnabled(*previous.Get());
+			const auto previousProgram = previous ? ReadConfiguredProgram(*previous.Get(), sid) : InstalledProgram{};
+			const bool enable = !installing || !previous || wasEnabled;
+			const bool migrate = HasLegacyRun();
+
+			RegisterTask(scheduler, root, name, sid, installed, enable);
+			try {
+				const auto verified = FindTask(root, name);
+				if (!verified || TaskEnabled(*verified.Get()) != enable ||
+					!Equal(ReadConfiguredProgram(*verified.Get(), sid).launcher, installed.launcher)) {
+					throw SchedulerError{ ERROR_INVALID_DATA };
+				}
+				if (migrate) RemoveLegacyRun();
+			}
+			catch (...) {
+				// Recreate only a previously verified application task, never arbitrary saved task actions.
+				if (!previousProgram.error) RegisterTask(scheduler, root, name, sid, previousProgram, wasEnabled);
+				else if (!previous) {
+					const auto error = root.DeleteTask(name.get(), 0);
+					if (!IsMissingTask(error)) Check(error);
+				}
+				else if (const auto current = FindTask(root, name)) Check(current->put_Enabled(VARIANT_FALSE));
+				throw;
+			}
+		}
+
+		void DisableTask(ITaskFolder& root, const Bstr& name) {
+			const auto task = FindTask(root, name);
+			const bool wasEnabled = task && TaskEnabled(*task.Get());
+			if (wasEnabled) Check(task->put_Enabled(VARIANT_FALSE));
+			try {
+				if (const auto current = FindTask(root, name); current && TaskEnabled(*current.Get())) {
+					throw SchedulerError{ ERROR_INVALID_DATA };
+				}
+				RemoveLegacyRun();
+			}
+			catch (...) {
+				if (wasEnabled) Check(task->put_Enabled(VARIANT_TRUE));
+				throw;
+			}
+		}
+
 		void ChangeTask(StartupChange change, std::wstring_view expectedUser) {
 			const auto user = ProcessUserSid();
 			if (user.empty() || !Equal(user, expectedUser)) throw SchedulerError{ ERROR_INVALID_OWNER };
 			if (!IsProcessElevated()) throw SchedulerError{ ERROR_ELEVATION_REQUIRED };
+			const auto mutexName = L"Global\\HugoLaunchTool.LoginTask." + user;
+			const HandoffEvent mutex(CreateMutexExW(nullptr, mutexName.c_str(), 0, SYNCHRONIZE | MUTEX_MODIFY_STATE), CloseHandle);
+			if (!mutex) throw SchedulerError{ GetLastError() };
+			const auto wait = WaitForSingleObject(mutex.get(), 10000);
+			if (wait != WAIT_OBJECT_0 && wait != WAIT_ABANDONED) {
+				throw SchedulerError{ wait == WAIT_TIMEOUT ? ERROR_TIMEOUT : GetLastError() };
+			}
+			struct Unlock {
+				HANDLE mutex;
+				~Unlock() { ReleaseMutex(mutex); }
+			} unlock{ mutex.get() };
 			const Apartment apartment;
 			const auto scheduler = ConnectScheduler();
 			const auto root = RootFolder(*scheduler.Get());
 			const Bstr name(kTaskNamePrefix + user);
 			switch (change) {
 			case StartupChange::Enable:
-				RegisterTask(*scheduler.Get(), *root.Get(), name, user);
+			case StartupChange::Install:
+				ConfigureTask(*scheduler.Get(), *root.Get(), name, user, change);
 				break;
 			case StartupChange::Disable:
-				if (const auto task = FindTask(*root.Get(), name)) Check(task->put_Enabled(VARIANT_FALSE));
+				DisableTask(*root.Get(), name);
 				break;
 			case StartupChange::Remove:
+				DisableTask(*root.Get(), name);
 				const HRESULT result = root->DeleteTask(name.get(), 0);
 				if (!IsMissingTask(result)) Check(result);
 				break;
@@ -342,6 +430,7 @@ namespace HugoLaunchTool {
 			case StartupChange::Enable: return L"enable";
 			case StartupChange::Disable: return L"disable";
 			case StartupChange::Remove: return L"remove";
+			case StartupChange::Install: return L"install";
 			}
 			return {};
 		}
@@ -404,7 +493,7 @@ namespace HugoLaunchTool {
 			const Apartment apartment;
 			const auto scheduler = ConnectScheduler();
 			const auto root = RootFolder(*scheduler.Get());
-			return { ReadTask(*root.Get(), Bstr(kTaskNamePrefix + user), user), std::nullopt };
+			return { ReadTask(*root.Get(), Bstr(kTaskNamePrefix + user), user), std::nullopt, HasLegacyRun() };
 		}
 		catch (const SchedulerError& error) {
 			return { StartupState::Missing, OperationError{ OperationStage::ReadStartupRegistration, error.code } };
@@ -443,7 +532,7 @@ namespace HugoLaunchTool {
 		const auto separator = arguments.find(L':');
 		if (separator == std::wstring_view::npos) return ERROR_INVALID_PARAMETER;
 		const auto verb = arguments.substr(0, separator);
-		constexpr std::array actions{ StartupChange::Enable, StartupChange::Disable, StartupChange::Remove };
+		constexpr std::array actions{ StartupChange::Enable, StartupChange::Disable, StartupChange::Remove, StartupChange::Install };
 		for (const auto change : actions) {
 			if (ChangeName(change) != verb) continue;
 			try {

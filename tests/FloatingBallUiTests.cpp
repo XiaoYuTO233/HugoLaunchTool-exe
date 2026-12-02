@@ -413,13 +413,13 @@ namespace {
 		app.Exited();
 	}
 
-	void RepairLoginTask(const wchar_t* executable) {
+	void ChangeLoginTaskFromDialog(const wchar_t* executable, const wchar_t* before, int choice, const wchar_t* after) {
 		App app(executable);
-		WaitForLoginTaskButton(app, L"修复登录任务");
+		WaitForLoginTaskButton(app, before);
 		PostMessageW(GetDlgItem(app.panel, IDC_LAUNCH_STARTUP), BM_CLICK, 0, 0);
 		Wait([&] { return Visible(OwnedDialog(app.panel)); }, "repair or disable choice opens");
-		Send(OwnedDialog(app.panel), WM_COMMAND, MAKEWPARAM(IDYES, BN_CLICKED));
-		WaitForLoginTaskButton(app, L"关闭登录任务");
+		Send(OwnedDialog(app.panel), WM_COMMAND, MAKEWPARAM(choice, BN_CLICKED));
+		WaitForLoginTaskButton(app, after);
 		PostMessageW(app.panel, WM_CLOSE, 0, 0);
 		app.Exited();
 	}
@@ -506,8 +506,13 @@ int wmain(int argc, wchar_t** argv) {
 			return 0;
 		}
 		if (argc == 3 && std::wstring(argv[2]) == L"--repair-login-task") {
-			RepairLoginTask(argv[1]);
+			ChangeLoginTaskFromDialog(argv[1], L"修复登录任务", IDYES, L"关闭登录任务");
 			std::cout << "PASS: " << checks << " login task repair checks\n";
+			return 0;
+		}
+		if (argc == 3 && std::wstring(argv[2]) == L"--disable-legacy-login") {
+			ChangeLoginTaskFromDialog(argv[1], L"迁移旧自启动", IDNO, L"启用登录任务");
+			std::cout << "PASS: " << checks << " legacy login disable checks\n";
 			return 0;
 		}
 		if (argc == 4 && std::wstring(argv[2]) == L"--handoff") {

@@ -90,6 +90,41 @@ function Invoke-LoginTaskCommand([string]$Argument) {
     } finally { $process.Dispose() }
 }
 
+$runKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+$loginSid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+$loginTaskName = "HugoLaunchTool-$loginSid"
+$savedLegacyCommand = '"' + $portable + '" --gui'
+$unrelatedRunValue = 'HugoLaunchTool.Test.' + [guid]::NewGuid()
+$migrationFixture = $false
+
+function Read-RunValue([string]$Name) {
+    if (-not (Test-Path -LiteralPath $runKey)) { return $null }
+    $key = Get-Item -LiteralPath $runKey
+    try { return $key.GetValue($Name, $null, [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames) }
+    finally { $key.Dispose() }
+}
+
+function Test-MigrationRollback {
+    if ($env:GITHUB_ACTIONS -ne 'true') { return }
+    $originalAcl = Get-Acl -LiteralPath $runKey
+    $blockedAcl = Get-Acl -LiteralPath $runKey
+    $principal = [Security.Principal.SecurityIdentifier]::new($loginSid)
+    $deny = [Security.AccessControl.RegistryAccessRule]::new(
+        $principal, [Security.AccessControl.RegistryRights]::SetValue, [Security.AccessControl.AccessControlType]::Deny)
+    $blockedAcl.AddAccessRule($deny)
+    try {
+        Set-Acl -LiteralPath $runKey -AclObject $blockedAcl
+        $errorCode = Invoke-LoginTaskCommand "--startup-task=enable:$loginSid"
+        if ($errorCode -ne 5 -or (Read-RunValue 'HugoLaunchTool') -ne $savedLegacyCommand -or
+            (Get-ScheduledTask -TaskName $loginTaskName -TaskPath '\' -ErrorAction SilentlyContinue)) {
+            throw "Migration did not roll back after denial deleting the old Run value (exit code $errorCode)."
+        }
+        Write-Host 'PASS: a failed legacy deletion rolls back the new task and preserves the old command.'
+    } finally {
+        Set-Acl -LiteralPath $runKey -AclObject $originalAcl
+    }
+}
+
 function Test-LoginTask([string]$Executable) {
     $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
     $name = "HugoLaunchTool-$sid"
@@ -157,6 +192,7 @@ function Test-LoginTask([string]$Executable) {
 # This test changes certificate trust only on an explicitly selected disposable Windows test machine.
 $result = $null
 try {
+    if ($null -ne (Read-RunValue 'HugoLaunchTool')) { throw 'Installation tests require a disposable account without a HugoLaunchTool Run value.' }
     $rejected = $false
     try { & $install -ExecutablePath $portable -TrustLocalCertificate -Confirm:$false | Out-Null }
     catch { $rejected = $_.Exception.Message.Contains('build.ps1 -UIAccess') }
@@ -179,7 +215,21 @@ try {
     & $tests $portable --handoff $result.ExecutablePath
     if ($LASTEXITCODE -ne 0) { throw 'UIAccess restart handoff failed.' }
     Test-LoginTask $result.ExecutablePath
+    if (-not (Test-Path -LiteralPath $runKey)) { New-Item -Path $runKey | Out-Null }
+    $migrationFixture = $true
+    New-ItemProperty -LiteralPath $runKey -Name HugoLaunchTool -Value $savedLegacyCommand -PropertyType String -Force | Out-Null
+    New-ItemProperty -LiteralPath $runKey -Name $unrelatedRunValue -Value 'unchanged' -PropertyType String -Force | Out-Null
+    $differentAccount = & $install -TrustLocalCertificate -ConfigureLoginStartup -LoginUserSid 'S-1-0-0' -Confirm:$false
+    if ($differentAccount.LoginStartupStatus -ne 'DifferentAccount' -or (Read-RunValue 'HugoLaunchTool') -ne $savedLegacyCommand -or
+        (Get-ScheduledTask -TaskName $loginTaskName -TaskPath '\' -ErrorAction SilentlyContinue)) {
+        throw 'A different authorization SID changed login task or legacy Run state.'
+    }
+    Test-MigrationRollback
     if ((Invoke-SetupBatch $batch) -ne 0) { throw 'Double-click entry script failed.' }
+    Confirm-LoginTask $loginTaskName $loginSid $result.ExecutablePath
+    if ($null -ne (Read-RunValue 'HugoLaunchTool') -or (Read-RunValue $unrelatedRunValue) -ne 'unchanged') {
+        throw 'One-click setup did not migrate only its own Run value.'
+    }
     $started = @()
     $deadline = (Get-Date).AddSeconds(15)
     do {
@@ -190,6 +240,21 @@ try {
     if ($started.Count -ne 1 -or -not [SetupTokenTest]::HasUIAccess($started[0].Id)) { throw 'One-click entry did not launch exactly one real UIAccess application.' }
     $started | Stop-Process -Force
     $started | Wait-Process -ErrorAction SilentlyContinue
+    New-ItemProperty -LiteralPath $runKey -Name HugoLaunchTool -Value $savedLegacyCommand -PropertyType String -Force | Out-Null
+    & $tests $portable --disable-legacy-login
+    if ($LASTEXITCODE -ne 0 -or $null -ne (Read-RunValue 'HugoLaunchTool')) {
+        throw 'Disabling from the panel left a legacy Run value.'
+    }
+    $changedAction = New-ScheduledTaskAction -Execute $portable -Argument '--gui' -WorkingDirectory (Split-Path $portable)
+    Set-ScheduledTask -TaskName $loginTaskName -TaskPath '\' -Action $changedAction | Out-Null
+    $reinstalled = & $install -TrustLocalCertificate -ConfigureLoginStartup -Confirm:$false
+    if ($reinstalled.LoginStartupStatus -ne 'Verified' -or
+        (Get-ScheduledTask -TaskName $loginTaskName -TaskPath '\').State -ne 'Disabled' -or
+        (Read-RunValue $unrelatedRunValue) -ne 'unchanged') {
+        throw 'Repeat install failed to preserve the disabled task and unrelated Run value.'
+    }
+    Confirm-LoginTask $loginTaskName $loginSid $result.ExecutablePath
+    Write-Host 'PASS: installer account binding, one-click migration and disabled preference across updates.'
     $certificates = @(Get-ChildItem Cert:\LocalMachine\My | Where-Object Subject -eq 'CN=HugoLaunchTool Local UIAccess Signing')
     if ($certificates.Count -ne 1 -or $certificates[0].Thumbprint -ne $result.CertificateThumbprint) { throw 'Repeated setup failed to reuse the existing certificate.' }
     $missing = Join-Path $extracted 'incomplete package'
@@ -201,6 +266,11 @@ try {
     if (@(Get-ChildItem -LiteralPath $extracted -Recurse -Filter '*.log' -File).Count) { throw 'One-click setup created a log file.' }
     Write-Host 'PASS: extracted package, Chinese/spaced paths, desktop shortcut GUI, one-click setup and launch, certificate reuse, missing-file failure, actual UIAccess and restart handoff.'
 } finally {
+    if ($migrationFixture) {
+        Unregister-ScheduledTask -TaskName $loginTaskName -TaskPath '\' -Confirm:$false -ErrorAction SilentlyContinue
+        Remove-ItemProperty -LiteralPath $runKey -Name HugoLaunchTool -ErrorAction SilentlyContinue
+        Remove-ItemProperty -LiteralPath $runKey -Name $unrelatedRunValue -ErrorAction SilentlyContinue
+    }
     if ($result) {
         Get-InstalledProcess $result.ExecutablePath | Stop-Process -Force -ErrorAction Continue
         foreach ($path in $result.ShortcutPaths) { Remove-Item -LiteralPath $path -Force -ErrorAction Continue }

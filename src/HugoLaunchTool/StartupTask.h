@@ -5,11 +5,12 @@
 namespace HugoLaunchTool {
 
 	enum class StartupState { Missing, Disabled, Enabled, Outdated };
-	enum class StartupChange { Enable, Disable, Remove };
+	enum class StartupChange { Enable, Disable, Remove, Install };
 
 	struct StartupStatus {
 		StartupState state = StartupState::Missing;
 		std::optional<OperationError> error;
+		bool legacyRun = false;
 	};
 
 	StartupStatus QueryStartupTask();

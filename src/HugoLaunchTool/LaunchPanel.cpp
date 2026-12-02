@@ -931,6 +931,7 @@ namespace HugoLaunchTool {
 			void RefreshStartupButton() const {
 				const wchar_t* label = L"创建登录任务";
 				if (startupStatus_.error) label = L"检查登录任务";
+				else if (startupStatus_.legacyRun) label = L"迁移旧自启动";
 				else if (startupStatus_.state == StartupState::Disabled) label = L"启用登录任务";
 				else if (startupStatus_.state == StartupState::Enabled) label = L"关闭登录任务";
 				else if (startupStatus_.state == StartupState::Outdated) label = L"修复登录任务";
@@ -942,14 +943,14 @@ namespace HugoLaunchTool {
 				if (closing_ || startupWorker_.joinable()) return;
 				try {
 					changingStartup_ = change.has_value();
-					startupWorker_ = std::jthread([this, change, report, previous = startupStatus_.state] {
+					startupWorker_ = std::jthread([this, change, report, previous = startupStatus_] {
 						try {
 							auto status = QueryStartupTask();
 							OperationMessage message;
 							if (status.error && (change || report)) {
 								message = { L"无法读取登录任务", FormatOperationError(*status.error), true };
 							}
-							else if (change && status.state != previous) {
+							else if (change && (status.state != previous.state || status.legacyRun != previous.legacyRun)) {
 								message = { L"登录任务状态已变化", L"请查看按钮上的最新状态后再试。", true };
 							}
 							else if (change) {
@@ -958,8 +959,8 @@ namespace HugoLaunchTool {
 								if (error || status.error) {
 									message = { L"无法确认登录任务设置", FormatOperationError(error ? *error : *status.error), true };
 								}
-								else if (*change == StartupChange::Enable ? status.state == StartupState::Enabled
-									: (status.state == StartupState::Disabled || status.state == StartupState::Missing)) {
+								else if (!status.legacyRun && (*change == StartupChange::Enable ? status.state == StartupState::Enabled
+									: (status.state == StartupState::Disabled || status.state == StartupState::Missing))) {
 									message = *change == StartupChange::Enable
 										? OperationMessage{ L"登录任务已开启", L"当前账户登录后将启动安装版并静默进入托盘。", false }
 										: OperationMessage{ L"登录任务已关闭", {}, false };
@@ -988,14 +989,16 @@ namespace HugoLaunchTool {
 					return;
 				}
 				auto change = startupStatus_.state == StartupState::Enabled ? StartupChange::Disable : StartupChange::Enable;
-				if (startupStatus_.state == StartupState::Outdated) {
+				if (startupStatus_.legacyRun || startupStatus_.state == StartupState::Outdated) {
 					choosingAction_ = true;
 					const int choice = MessageBoxW(window_,
-						L"登录任务配置已过期。选择「是」修复并启用，选择「否」关闭任务。",
+						startupStatus_.legacyRun
+							? L"检测到旧版自启动。选择「是」迁移并启用登录任务，选择「否」关闭本程序的登录自启动。"
+							: L"登录任务配置已过期。选择「是」修复并启用，选择「否」关闭任务。",
 						L"HugoLaunchTool", MB_YESNOCANCEL | MB_ICONQUESTION | MB_DEFBUTTON3);
 					choosingAction_ = false;
 					if (choice != IDYES && choice != IDNO) return;
-					if (choice == IDNO) change = StartupChange::Disable;
+					change = choice == IDYES ? StartupChange::Enable : StartupChange::Disable;
 				}
 				RefreshStartupTask(change);
 			}
