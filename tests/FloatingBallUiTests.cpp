@@ -10,6 +10,7 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace {
@@ -102,7 +103,12 @@ namespace {
 		EnumWindows(FindCallback, reinterpret_cast<LPARAM>(&query));
 		return query.found;
 	}
-	struct InstalledQuery { std::wstring path; HWND window = nullptr; };
+	struct InstalledQuery {
+		std::wstring path;
+		HWND window = nullptr;
+		bool countAll = false;
+		unsigned panels = 0;
+	};
 	BOOL CALLBACK FindInstalledCallback(HWND window, LPARAM parameter) {
 		auto& query = *reinterpret_cast<InstalledQuery*>(parameter);
 		wchar_t klass[64]{};
@@ -115,7 +121,11 @@ namespace {
 		wchar_t path[32768]{}; DWORD size = 32768;
 		const BOOL read = QueryFullProcessImageNameW(process, 0, path, &size);
 		CloseHandle(process);
-		if (read && _wcsicmp(path, query.path.c_str()) == 0) { query.window = window; return FALSE; }
+		if (read && _wcsicmp(path, query.path.c_str()) == 0) {
+			query.window = window;
+			++query.panels;
+			return query.countAll ? TRUE : FALSE;
+		}
 		return TRUE;
 	}
 
@@ -162,6 +172,18 @@ namespace {
 		return startup.hProcess;
 	}
 
+	void OpenTrayPanel(HWND panel) {
+		// Simulate the shell's double-click callback in both tray notification formats.
+		Send(panel, WM_APP + 3, 1, MAKELPARAM(WM_LBUTTONDBLCLK, 1));
+		Wait([&] { return Visible(panel); }, "tray double-click restores the panel");
+	}
+
+	void ClickLockBall(HWND ball) {
+		Check(Visible(ball), "ball is visible before click");
+		Send(ball, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(20, 20));
+		Send(ball, WM_LBUTTONUP, 0, MAKELPARAM(20, 20));
+	}
+
 	struct App {
 		PROCESS_INFORMATION process{};
 		HWND panel = nullptr;
@@ -196,15 +218,10 @@ namespace {
 			Check(code == 0 && !IsWindow(panel) && !Ball(), "clean exit removed panel and floating ball");
 		}
 		void OpenFromTray() const {
-			// Simulate the shell's double-click callback in both tray notification formats.
-			Send(panel, WM_APP + 3, 1, MAKELPARAM(WM_LBUTTONDBLCLK, 1));
-			Wait([&] { return Visible(panel); }, "tray double-click restores the panel");
+			OpenTrayPanel(panel);
 		}
 		void OpenBall() {
-			const HWND ball = Ball();
-			Check(Visible(ball), "ball is visible before click");
-			Send(ball, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(20, 20));
-			Send(ball, WM_LBUTTONUP, 0, MAKELPARAM(20, 20));
+			ClickLockBall(Ball());
 			Wait([&] { return Visible(panel) && !Visible(Ball()); }, "ball click opens panel");
 			Wait([&] { return (GetWindowLongPtrW(panel, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0; }, "expanded lock panel is topmost");
 		}
@@ -361,6 +378,93 @@ namespace {
 		Check(GetExitCodeProcess(process, &result) && result == 0, "duplicate launch exits successfully");
 		Check(!Find(pid, L"#32770"), "duplicate launch has no remaining panel");
 	}
+
+	void RunScheduledTask(std::wstring_view name) {
+		constexpr std::wstring_view prefix = L"HugoLaunchTool-S-1-";
+		Check(name.starts_with(prefix) && name.size() > prefix.size() &&
+			name.substr(prefix.size()).find_first_not_of(L"0123456789-") == std::wstring_view::npos,
+			"test can run only the HugoLaunchTool login task");
+		wchar_t systemDirectory[MAX_PATH]{};
+		const UINT length = GetSystemDirectoryW(systemDirectory, MAX_PATH);
+		Check(length && length < static_cast<UINT>(MAX_PATH), "find Windows system directory");
+		const auto tool = std::wstring(systemDirectory, length) + L"\\schtasks.exe";
+		auto command = L"\"" + tool + L"\" /Run /TN \"" + std::wstring(name) + L"\"";
+		STARTUPINFOW startup{};
+		startup.cb = sizeof(startup);
+		PROCESS_INFORMATION process{};
+		Check(CreateProcessW(tool.c_str(), command.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &startup, &process) != FALSE,
+			"trigger the actual login task");
+		const std::unique_ptr<void, decltype(&CloseHandle)> child(process.hProcess, CloseHandle);
+		CloseHandle(process.hThread);
+		Check(WaitForSingleObject(child.get(), 10000) == WAIT_OBJECT_0, "schtasks returns promptly");
+		DWORD exit = 1;
+		Check(GetExitCodeProcess(child.get(), &exit) && exit == 0, "Task Scheduler accepts the run request");
+	}
+
+	void VerifyScheduledPanelPermissions(HANDLE process, DWORD pid) {
+		DWORD testSession = 0, panelSession = 0;
+		Check(ProcessIdToSessionId(GetCurrentProcessId(), &testSession) && ProcessIdToSessionId(pid, &panelSession) &&
+			panelSession == testSession, "scheduled panel uses the interactive test session");
+		HANDLE rawToken = nullptr;
+		Check(OpenProcessToken(process, TOKEN_QUERY, &rawToken) != FALSE, "open actual scheduled panel token");
+		const std::unique_ptr<void, decltype(&CloseHandle)> token(rawToken, CloseHandle);
+		DWORD uiAccess = 0, bytes = 0;
+		TOKEN_ELEVATION elevation{};
+		Check(GetTokenInformation(token.get(), TokenUIAccess, &uiAccess, sizeof(uiAccess), &bytes) && uiAccess,
+			"Task Scheduler launch granted actual UIAccess");
+		Check(GetTokenInformation(token.get(), TokenElevation, &elevation, sizeof(elevation), &bytes) && elevation.TokenIsElevated,
+			"Task Scheduler launch granted actual administrator rights");
+	}
+
+	void ScheduledLoginSession(const wchar_t* installed, std::wstring_view task, bool lockedAtStartup) {
+		InstalledQuery query{ std::filesystem::absolute(installed).wstring() };
+		EnumWindows(FindInstalledCallback, reinterpret_cast<LPARAM>(&query));
+		Check(!query.window, "start the scheduled test without an installed panel");
+		Lock lock;
+		if (lockedAtStartup) lock.Show();
+		PanelShowObserver observer;
+		RunScheduledTask(task);
+		Wait([&] { EnumWindows(FindInstalledCallback, reinterpret_cast<LPARAM>(&query)); return query.window && IsWindow(query.window); },
+			"Task Scheduler started the installed panel");
+		const HWND panel = query.window;
+		DWORD pid = 0;
+		GetWindowThreadProcessId(panel, &pid);
+		const std::unique_ptr<void, decltype(&CloseHandle)> process(
+			OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid), CloseHandle);
+		Check(process != nullptr, "open the scheduled panel process");
+		VerifyScheduledPanelPermissions(process.get(), pid);
+		const auto ball = [&] { return Find(pid, HugoLaunchTool::kFloatingBallClass); };
+		Wait([&] { return Text(GetDlgItem(panel, IDC_LAUNCH_MONITOR_STATUS)) == L"监控：已停止"; },
+			"scheduled startup leaves process monitoring stopped");
+		if (!lockedAtStartup) {
+			RunScheduledTask(task);
+			const auto observeUntil = GetTickCount64() + 750;
+			Wait([&] { return GetTickCount64() >= observeUntil; }, "observe the unlocked desktop after repeated trigger");
+			Check(!Visible(panel) && !Visible(ball()), "unlocked scheduled startup stays hidden");
+			InstalledQuery panels{ query.path, nullptr, true };
+			EnumWindows(FindInstalledCallback, reinterpret_cast<LPARAM>(&panels));
+			Check(panels.panels == 1 && panels.window == panel, "repeated scheduled trigger leaves just the original panel");
+			lock.Show();
+		}
+		Wait([&] { return Visible(ball()) && !Visible(panel); }, lockedAtStartup
+			? "scheduled startup shows a ball for a preexisting simulated lock"
+			: "simulated lock appearing after scheduled startup shows the ball");
+		Check(!observer.WasShown(pid), "no panel show event before the user opens it");
+		ClickLockBall(ball());
+		Wait([&] { return Visible(panel) && !Visible(ball()); }, "scheduled panel opens from the ball");
+		lock.Hide();
+		Wait([&] { return !Visible(ball()) && !Visible(panel); }, "scheduled panel returns to tray after the simulated lock ends");
+
+		const UINT taskbarCreated = RegisterWindowMessageW(L"TaskbarCreated");
+		Check(taskbarCreated != 0, "register Explorer taskbar notification");
+		Send(panel, taskbarCreated);
+		OpenTrayPanel(panel);
+		PostMessageW(panel, WM_CLOSE, 0, 0);
+		Wait([&] { return WaitForSingleObject(process.get(), 0) == WAIT_OBJECT_0; }, "scheduled panel exits after closing");
+		DWORD code = 1;
+		Check(GetExitCodeProcess(process.get(), &code) && code == 0, "scheduled panel exits successfully");
+	}
+
 	void SingleInstanceSession(const wchar_t* executable) {
 		App app(executable, L"--gui-tray");
 		const HWND original = app.panel;
@@ -500,6 +604,11 @@ int wmain(int argc, wchar_t** argv) {
 	requireUiAccess = argc == 3 && std::wstring(argv[2]) == L"--require-uiaccess";
 	try {
 		SettingsGuard settings;
+		if (argc == 4 && (std::wstring_view(argv[2]) == L"--scheduled-login" || std::wstring_view(argv[2]) == L"--scheduled-login-with-lock")) {
+			ScheduledLoginSession(argv[1], argv[3], std::wstring_view(argv[2]) == L"--scheduled-login-with-lock");
+			std::cout << "PASS: " << checks << " scheduled tray, lock, session and token checks\n";
+			return 0;
+		}
 		if (argc == 4 && std::wstring(argv[2]) == L"--login-task") {
 			LoginTaskSession(argv[1], argv[3]);
 			std::cout << "PASS: " << checks << " login task panel checks\n";
@@ -513,6 +622,14 @@ int wmain(int argc, wchar_t** argv) {
 		if (argc == 3 && std::wstring(argv[2]) == L"--disable-legacy-login") {
 			ChangeLoginTaskFromDialog(argv[1], L"迁移旧自启动", IDNO, L"启用登录任务");
 			std::cout << "PASS: " << checks << " legacy login disable checks\n";
+			return 0;
+		}
+		if (argc == 3 && std::wstring(argv[2]) == L"--expect-login-repair") {
+			App app(argv[1]);
+			WaitForLoginTaskButton(app, L"修复登录任务");
+			PostMessageW(app.panel, WM_CLOSE, 0, 0);
+			app.Exited();
+			std::cout << "PASS: panel reports an invalid scheduled launch target\n";
 			return 0;
 		}
 		if (argc == 4 && std::wstring(argv[2]) == L"--handoff") {

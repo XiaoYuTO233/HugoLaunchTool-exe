@@ -22,13 +22,11 @@ public static class SetupTokenTest {
     [DllImport("advapi32", SetLastError=true)] static extern bool OpenProcessToken(IntPtr process, uint access, out IntPtr token);
     [DllImport("advapi32", SetLastError=true)] static extern bool GetTokenInformation(IntPtr token, int kind, out uint value, uint size, out uint returned);
     [DllImport("kernel32")] static extern bool CloseHandle(IntPtr handle);
-    public static bool HasUIAccess(int id) { return HasTokenFlag(id, 26); }
-    public static bool IsElevated(int id) { return HasTokenFlag(id, 20); }
-    static bool HasTokenFlag(int id, int kind) {
+    public static bool HasUIAccess(int id) {
         IntPtr process = OpenProcess(0x1000, false, id), token = IntPtr.Zero;
         try {
             uint value, returned;
-            return process != IntPtr.Zero && OpenProcessToken(process, 8, out token) && GetTokenInformation(token, kind, out value, 4, out returned) && value != 0;
+            return process != IntPtr.Zero && OpenProcessToken(process, 8, out token) && GetTokenInformation(token, 26, out value, 4, out returned) && value != 0;
         } finally { if (token != IntPtr.Zero) CloseHandle(token); if (process != IntPtr.Zero) CloseHandle(process); }
     }
 }
@@ -78,9 +76,9 @@ function Confirm-LoginTask([string]$Name, [string]$Sid, [string]$Executable) {
     }
 }
 
-function Invoke-LoginTaskCommand([string]$Argument) {
+function Invoke-LoginTaskCommand([string]$Argument, [string]$FilePath = $portable) {
     $start = New-Object System.Diagnostics.ProcessStartInfo
-    $start.FileName = $portable
+    $start.FileName = $FilePath
     $start.Arguments = $Argument
     $start.UseShellExecute = $false
     $process = [System.Diagnostics.Process]::Start($start)
@@ -88,6 +86,48 @@ function Invoke-LoginTaskCommand([string]$Argument) {
         if (-not $process.WaitForExit(15000)) { $process.Kill(); throw 'Login task command timed out.' }
         return $process.ExitCode
     } finally { $process.Dispose() }
+}
+
+function Wait-LoginTaskReady([string]$Name) {
+    $until = (Get-Date).AddSeconds(10)
+    do {
+        $state = (Get-ScheduledTask -TaskName $Name -TaskPath '\').State
+        if ($state -eq 'Ready') { return }
+        Start-Sleep -Milliseconds 100
+    } while ((Get-Date) -lt $until)
+    throw "The scheduled launch did not end cleanly (state $state)."
+}
+
+function Test-DamagedLoginSignature([string]$Name, [string]$Sid, [string]$Executable) {
+    $launcher = Join-Path (Split-Path $Executable) 'HugoLaunchTool-Login.exe'
+    $definition = Export-ScheduledTask -TaskName $Name -TaskPath '\'
+    $original = [IO.File]::ReadAllBytes($Executable)
+    $changed = [byte[]]$original.Clone()
+    # A COFF timestamp byte is covered by Authenticode and can change without damaging PE structure.
+    $timestamp = [BitConverter]::ToInt32($changed, 0x3c) + 8
+    if ($timestamp -lt 64 -or $timestamp -ge $changed.Length) { throw 'Invalid signed PE test fixture.' }
+    $changed[$timestamp] = [byte]($changed[$timestamp] -bxor 1)
+    try {
+        [IO.File]::WriteAllBytes($Executable, $changed)
+        if ((Get-AuthenticodeSignature -LiteralPath $Executable).Status -ne 'HashMismatch') {
+            throw 'The test did not invalidate the signed panel.'
+        }
+        & $tests $portable --expect-login-repair
+        if ($LASTEXITCODE -ne 0) { throw 'The panel failed to report the invalid installed signature.' }
+        $enableResult = Invoke-LoginTaskCommand "--startup-task=enable:$Sid"
+        $launchResult = Invoke-LoginTaskCommand '--start-login-panel' $launcher
+        $badDigest = -2146869232
+        if ($enableResult -ne $badDigest -or $launchResult -ne $badDigest -or (Get-InstalledProcess $Executable)) {
+            throw "A damaged signature was not rejected (enable=$enableResult, launch=$launchResult)."
+        }
+        if ((Export-ScheduledTask -TaskName $Name -TaskPath '\') -ne $definition) {
+            throw 'A failed signature check changed the existing task definition.'
+        }
+        Write-Host 'PASS: damaged panel signature is reported, prevents launch and leaves the existing task intact.'
+    } finally {
+        [IO.File]::WriteAllBytes($Executable, $original)
+    }
+    Confirm-LoginTask $Name $Sid $Executable
 }
 
 $runKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
@@ -155,31 +195,18 @@ function Test-LoginTask([string]$Executable) {
         if ($LASTEXITCODE -ne 0) { throw 'Repairing a changed task action failed.' }
         Confirm-LoginTask $name $sid $Executable
 
-        $startError = $null
-        try { Start-ScheduledTask -TaskName $name -TaskPath '\' }
-        catch { $startError = $_.Exception.Message }
-        $until = (Get-Date).AddSeconds(10)
-        do {
-            $started = @(Get-InstalledProcess $Executable)
-            if ($started.Count) { break }
-            Start-Sleep -Milliseconds 200
-        } while ((Get-Date) -lt $until)
-        $lastResult = (Get-ScheduledTaskInfo -TaskName $name -TaskPath '\').LastTaskResult
-        $hasAdministrator = $started.Count -eq 1 -and [SetupTokenTest]::IsElevated($started[0].Id)
-        $hasUiAccess = $started.Count -eq 1 -and [SetupTokenTest]::HasUIAccess($started[0].Id)
-        $observation = if ($started.Count -eq 1) {
-            "Task Scheduler on-demand start ($Platform): admin=$hasAdministrator, UIAccess=$hasUiAccess; LastTaskResult=$lastResult"
-        } else {
-            "Task Scheduler on-demand start ($Platform): running instances=$($started.Count); LastTaskResult=$lastResult"
+        foreach ($mode in @('--scheduled-login', '--scheduled-login-with-lock')) {
+            & $tests $Executable $mode $name
+            if ($LASTEXITCODE -ne 0) {
+                $lastResult = (Get-ScheduledTaskInfo -TaskName $name -TaskPath '\').LastTaskResult
+                throw "Scheduled tray UI test failed ($mode, LastTaskResult=$lastResult)."
+            }
+            Wait-LoginTaskReady $name
         }
-        if ($startError) { $observation += "; request error=$startError" }
-        Write-Host $observation
-        if ($env:GITHUB_ACTIONS) { Write-Host "::notice title=Login task launch probe::$observation" }
-        if ($env:GITHUB_STEP_SUMMARY) { Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value "$observation (on-demand only)" }
-        if (-not ($hasAdministrator -and $hasUiAccess)) { throw 'The login task did not start a panel with both required permissions.' }
-        Stop-ScheduledTask -TaskName $name -TaskPath '\' -ErrorAction SilentlyContinue
-        $started | Stop-Process -Force -ErrorAction SilentlyContinue
-        $started | Wait-Process -ErrorAction SilentlyContinue
+        Test-DamagedLoginSignature $name $sid $Executable
+        if ($env:GITHUB_STEP_SUMMARY) {
+            Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value "Scheduled on-demand UI tests ($Platform): administrator and UIAccess tokens, interactive session, silent panel and simulated lock transitions. A damaged panel signature was rejected."
+        }
 
         $removeResult = Invoke-LoginTaskCommand "--startup-task=remove:$sid"
         if ($removeResult -ne 0) { throw "Removing the login task failed (exit code $removeResult)." }
