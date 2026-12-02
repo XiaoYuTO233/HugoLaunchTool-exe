@@ -3,11 +3,13 @@
 #include "FloatingBall.h"
 #include "resource.h"
 
+#include <algorithm>
+#include <filesystem>
 #include <iostream>
 #include <optional>
-#include <filesystem>
 #include <stdexcept>
 #include <string>
+#include <vector>
 
 namespace {
 	int checks = 0;
@@ -32,6 +34,34 @@ namespace {
 		Check(false, message);
 	}
 	bool Visible(HWND window) { return window && IsWindow(window) && IsWindowVisible(window); }
+
+	struct PanelShowObserver {
+		static inline std::vector<DWORD> shownProcesses;
+		HWINEVENTHOOK hook = nullptr;
+
+		static void CALLBACK OnShow(HWINEVENTHOOK, DWORD, HWND window, LONG object, LONG child, DWORD, DWORD) {
+			if (!window || object != OBJID_WINDOW || child != CHILDID_SELF) return;
+			wchar_t name[16]{};
+			if (!GetClassNameW(window, name, 16) || wcscmp(name, L"#32770") != 0) return;
+			DWORD pid = 0;
+			GetWindowThreadProcessId(window, &pid);
+			shownProcesses.push_back(pid);
+		}
+
+		PanelShowObserver() {
+			shownProcesses.clear();
+			hook = SetWinEventHook(EVENT_OBJECT_SHOW, EVENT_OBJECT_SHOW, nullptr, OnShow, 0, 0,
+				WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
+			Check(hook != nullptr, "observe panel show events from before process launch");
+		}
+		~PanelShowObserver() { UnhookWinEvent(hook); }
+
+		bool WasShown(DWORD pid) const {
+			Pump();
+			return std::ranges::find(shownProcesses, pid) != shownProcesses.end();
+		}
+	};
+
 	void Send(HWND window, UINT message, WPARAM wParam = 0, LPARAM lParam = 0) {
 		DWORD_PTR result = 0;
 		Check(SendMessageTimeoutW(window, message, wParam, lParam, SMTO_ABORTIFHUNG | SMTO_BLOCK,
@@ -101,9 +131,12 @@ namespace {
 			POINT position{};
 			bytes = sizeof(position);
 			if (RegGetValueW(key, nullptr, L"FloatingBallPosition", RRF_RT_REG_BINARY, nullptr, &position, &bytes) == ERROR_SUCCESS && bytes == sizeof(position)) previousPosition = position;
-			value = 1;
-			Check(RegSetValueExW(key, L"AutomaticLockBall", 0, REG_DWORD, reinterpret_cast<const BYTE*>(&value), sizeof(value)) == ERROR_SUCCESS, "enable automatic ball for tests");
+			SetBallEnabled(1);
 			RegDeleteValueW(key, L"FloatingBallPosition");
+		}
+		void SetBallEnabled(DWORD value) const {
+			Check(RegSetValueExW(key, L"AutomaticLockBall", 0, REG_DWORD,
+				reinterpret_cast<const BYTE*>(&value), sizeof(value)) == ERROR_SUCCESS, "set automatic ball option for tests");
 		}
 		~SettingsGuard() {
 			if (!key) return;
@@ -120,11 +153,11 @@ namespace {
 	struct App {
 		PROCESS_INFORMATION process{};
 		HWND panel = nullptr;
-		explicit App(const wchar_t* executable) {
+		explicit App(const wchar_t* executable, const wchar_t* arguments = L"--gui") {
 			SHELLEXECUTEINFOW startup{};
 			startup.cbSize = sizeof(startup); startup.fMask = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC;
 			startup.lpFile = executable;
-			startup.lpParameters = std::filesystem::path(executable).extension() == L".lnk" ? nullptr : L"--gui";
+			startup.lpParameters = std::filesystem::path(executable).extension() == L".lnk" ? nullptr : arguments;
 			startup.nShow = SW_SHOWNORMAL;
 			Check(ShellExecuteExW(&startup) != FALSE && startup.hProcess, "start actual application through Windows shell");
 			process.hProcess = startup.hProcess;
@@ -155,6 +188,11 @@ namespace {
 			DWORD code = 1;
 			GetExitCodeProcess(process.hProcess, &code);
 			Check(code == 0 && !IsWindow(panel) && !Ball(), "clean exit removed panel and floating ball");
+		}
+		void OpenFromTray() const {
+			// Simulate the shell's double-click callback in both tray notification formats.
+			Send(panel, WM_APP + 3, 1, MAKELPARAM(WM_LBUTTONDBLCLK, 1));
+			Wait([&] { return Visible(panel); }, "tray double-click restores the panel");
 		}
 		void OpenBall() {
 			const HWND ball = Ball();
@@ -264,6 +302,51 @@ namespace {
 		PostMessageW(app.panel, WM_CLOSE, 0, 0);
 		app.Exited();
 	}
+	void SilentTraySession(const wchar_t* executable, bool lockedAtStartup) {
+		Lock lock;
+		if (lockedAtStartup) lock.Show();
+		PanelShowObserver observer;
+		App app(executable, L"--gui-tray");
+		if (!lockedAtStartup) {
+			const auto observeUntil = GetTickCount64() + 750;
+			Wait([&] { return GetTickCount64() >= observeUntil; }, "observe silent startup for a lock detection interval");
+			Check(!Visible(app.panel) && !Visible(app.Ball()), "silent startup stays hidden on an unlocked desktop");
+			lock.Show();
+		}
+		Wait([&] { return Visible(app.Ball()) && !Visible(app.panel); },
+			lockedAtStartup ? "silent startup detects an existing lock" : "silent startup keeps detecting new locks");
+		Check(!observer.WasShown(app.process.dwProcessId), "no panel show event during silent startup");
+		app.OpenBall();
+		PostMessageW(app.panel, WM_SYSCOMMAND, SC_MINIMIZE, 0);
+		Wait([&] { return Visible(app.Ball()) && !Visible(app.panel); }, "minimize goes back to the ball");
+		app.OpenBall();
+		lock.Hide();
+		Wait([&] { return !Visible(app.Ball()) && !Visible(app.panel); }, "unlock restores the initial hidden tray state");
+
+		const UINT taskbarCreated = RegisterWindowMessageW(L"TaskbarCreated");
+		Check(taskbarCreated != 0, "register Explorer's taskbar notification");
+		Send(app.panel, taskbarCreated);
+		app.OpenFromTray();
+		Check(Text(GetDlgItem(app.panel, IDC_LAUNCH_MONITOR_STATUS)) == L"监控：已停止",
+			"silent startup leaves termination monitoring stopped");
+		PostMessageW(app.panel, WM_CLOSE, 0, 0);
+		app.Exited();
+	}
+	void SilentTrayWithBallDisabled(const wchar_t* executable, const SettingsGuard& settings) {
+		settings.SetBallEnabled(0);
+		Lock lock;
+		lock.Show();
+		PanelShowObserver observer;
+		App app(executable, L"--gui-tray");
+		const auto observeUntil = GetTickCount64() + 750;
+		Wait([&] { return GetTickCount64() >= observeUntil; }, "observe silent startup with the automatic ball disabled");
+		Check(!Visible(app.panel) && !Visible(app.Ball()) && !observer.WasShown(app.process.dwProcessId),
+			"existing lock leaves the panel and ball hidden when automatic ball is disabled");
+		app.OpenFromTray();
+		Check(!Visible(app.Ball()), "opening the panel respects the disabled ball setting");
+		PostMessageW(app.panel, WM_CLOSE, 0, 0);
+		app.Exited();
+	}
 	void ExistingLockSession(const wchar_t* executable) {
 		Lock lock; lock.Show();
 		App app(executable);
@@ -321,6 +404,11 @@ int wmain(int argc, wchar_t** argv) {
 		VisibleSession(argv[1]);
 		TraySession(argv[1]);
 		ExistingLockSession(argv[1]);
+		if (std::filesystem::path(argv[1]).extension() != L".lnk") {
+			SilentTraySession(argv[1], false);
+			SilentTraySession(argv[1], true);
+			SilentTrayWithBallDisabled(argv[1], settings);
+		}
 		std::cout << "PASS: " << checks << " floating ball GUI checks\n";
 		return 0;
 	}

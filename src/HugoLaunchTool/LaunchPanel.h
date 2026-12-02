@@ -8,8 +8,14 @@
 namespace HugoLaunchTool {
 
 	enum class PanelAction { None, Kill, Monitor, Restart, Start };
+	enum class PanelLaunchMode { Normal, ExpandForLock, Tray };
 
-	std::optional<PanelAction> ParsePanelCommand(std::wstring_view arguments);
-	int RunLaunchPanel(HINSTANCE instance, int showCommand, PanelAction initialAction, bool expandForLock = false);
+	struct PanelLaunchOptions {
+		PanelAction action = PanelAction::None;
+		PanelLaunchMode mode = PanelLaunchMode::Normal;
+	};
+
+	std::optional<PanelLaunchOptions> ParsePanelCommand(std::wstring_view arguments);
+	int RunLaunchPanel(HINSTANCE instance, int showCommand, PanelLaunchOptions launch);
 
 }

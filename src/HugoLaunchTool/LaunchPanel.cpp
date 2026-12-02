@@ -33,7 +33,10 @@ namespace HugoLaunchTool {
 		constexpr UINT_PTR kServiceTimer = 1;
 		constexpr UINT_PTR kLockTimer = 2;
 		constexpr UINT_PTR kTopmostTimer = 3;
+		constexpr UINT_PTR kTrayStartupTimer = 4;
 		constexpr UINT kServiceRefreshMs = 3000;
+		constexpr UINT kTrayStartupRetryMs = 250;
+		constexpr ULONGLONG kTrayStartupGraceMs = 8000;
 		constexpr std::size_t kHistoryLimit = 1'000'000;
 		constexpr wchar_t kSettingsKey[] = L"Software\\HugoLaunchTool";
 		constexpr wchar_t kAutoBallSetting[] = L"AutomaticLockBall";
@@ -99,10 +102,10 @@ namespace HugoLaunchTool {
 
 		class Panel {
 		public:
-			int Run(HINSTANCE instance, int showCommand, PanelAction initialAction, bool expandForLock) {
+			int Run(HINSTANCE instance, int showCommand, PanelLaunchOptions launch) {
 				const PhysicalCoordinates coordinates;
 				initialShowCommand_ = showCommand == SW_HIDE ? SW_SHOWNORMAL : showCommand;
-				preferLockPanel_ = expandForLock || initialAction != PanelAction::None;
+				preferLockPanel_ = launch.mode == PanelLaunchMode::ExpandForLock || launch.action != PanelAction::None;
 				const HWND window = CreateDialogParamW(instance, MAKEINTRESOURCEW(IDD_LAUNCH_PANEL), nullptr,
 					DialogProc, reinterpret_cast<LPARAM>(this));
 				if (!window) {
@@ -112,9 +115,20 @@ namespace HugoLaunchTool {
 					return 1;
 				}
 
-				if (!initialDisplayPending_) ShowWindow(window, initialShowCommand_);
-				if (initialAction != PanelAction::None) {
-					PostMessageW(window, kInitialAction, static_cast<WPARAM>(initialAction), 0);
+				if (launch.mode == PanelLaunchMode::Tray) {
+					// Explorer may still be starting when the user logs in.
+					const auto now = GetTickCount64();
+					initialTrayDeadline_ = SetTimer(window, kTrayStartupTimer, kTrayStartupRetryMs, nullptr)
+						? now + kTrayStartupGraceMs : now;
+					RetryInitialTray();
+				}
+				else {
+					initialDisplayPending_ = autoBallEnabled_;
+					if (!initialDisplayPending_) ShowWindow(window, initialShowCommand_);
+					StartLockDetection();
+				}
+				if (launch.action != PanelAction::None) {
+					PostMessageW(window, kInitialAction, static_cast<WPARAM>(launch.action), 0);
 				}
 
 				MSG message{};
@@ -141,7 +155,9 @@ namespace HugoLaunchTool {
 
 			INT_PTR HandleMessage(UINT message, WPARAM wParam, LPARAM lParam) {
 				if (taskbarCreatedMessage_ && message == taskbarCreatedMessage_) {
-					if (!closing_ && trayRegistered_) {
+					if (closing_) return TRUE;
+					if (initialTrayDeadline_) RetryInitialTray();
+					else if (trayRegistered_) {
 						trayRegistered_ = false;
 						if (!EnsureTrayIcon() && hiddenToTray_) ShowTrayFailure();
 					}
@@ -163,6 +179,7 @@ namespace HugoLaunchTool {
 					KillTimer(window_, kServiceTimer);
 					KillTimer(window_, kLockTimer);
 					KillTimer(window_, kTopmostTimer);
+					KillTimer(window_, kTrayStartupTimer);
 					ball_.Destroy();
 					if (trayRegistered_) Shell_NotifyIconW(NIM_DELETE, &trayIcon_);
 					PostQuitMessage(0);
@@ -189,6 +206,10 @@ namespace HugoLaunchTool {
 					SetMinimumSize(*reinterpret_cast<MINMAXINFO*>(lParam));
 					return TRUE;
 				case WM_TIMER:
+					if (wParam == kTrayStartupTimer) {
+						if (initialTrayDeadline_ && !closing_) RetryInitialTray();
+						return TRUE;
+					}
 					if (wParam == kLockTimer) { RefreshLockWindow(); return TRUE; }
 					if (wParam == kTopmostTimer) { MaintainLockPresentation(); return TRUE; }
 					if (wParam != kServiceTimer) return FALSE;
@@ -261,7 +282,9 @@ namespace HugoLaunchTool {
 				if (RegGetValueW(HKEY_CURRENT_USER, kSettingsKey, kBallPositionSetting, RRF_RT_REG_BINARY,
 					nullptr, &position, &bytes) == ERROR_SUCCESS && bytes == sizeof(position)) ballPosition_ = position;
 				CheckDlgButton(window_, IDC_LAUNCH_AUTO_BALL, autoBallEnabled_ ? BST_CHECKED : BST_UNCHECKED);
-				initialDisplayPending_ = autoBallEnabled_;
+			}
+
+			void StartLockDetection() {
 				SetTimer(window_, kLockTimer, 500, nullptr);
 				RefreshLockWindow();
 			}
@@ -422,6 +445,16 @@ namespace HugoLaunchTool {
 					trayVersion4_ = Shell_NotifyIconW(NIM_SETVERSION, &trayIcon_);
 				}
 				return trayRegistered_;
+			}
+
+			void RetryInitialTray() {
+				if (EnsureTrayIcon()) hiddenToTray_ = true;
+				else if (GetTickCount64() < initialTrayDeadline_) return;
+
+				initialTrayDeadline_ = 0;
+				KillTimer(window_, kTrayStartupTimer);
+				if (!hiddenToTray_) ShowTrayFailure();
+				StartLockDetection();
 			}
 
 			void RefreshTrayTooltip() {
@@ -902,6 +935,7 @@ namespace HugoLaunchTool {
 				closing_ = true;
 				KillTimer(window_, kLockTimer);
 				KillTimer(window_, kTopmostTimer);
+				KillTimer(window_, kTrayStartupTimer);
 				ball_.Hide();
 				queued_ = PanelAction::None;
 				if (active_ == PanelAction::Monitor) StopMonitor();
@@ -951,30 +985,33 @@ namespace HugoLaunchTool {
 			bool normalWasTray_ = false, normalWasVisible_ = true, normalWasTopmost_ = false;
 			bool changingPresentation_ = false, panelPlacementChanged_ = false;
 			int initialShowCommand_ = SW_SHOWNORMAL;
+			ULONGLONG initialTrayDeadline_ = 0;
 			ULONGLONG missingLockSince_ = 0;
 			DWORD lastLockError_ = ERROR_SUCCESS;
 		};
 	}
 
-	std::optional<PanelAction> ParsePanelCommand(std::wstring_view arguments) {
+	std::optional<PanelLaunchOptions> ParsePanelCommand(std::wstring_view arguments) {
 		constexpr std::wstring_view whitespace = L" \t\r\n";
 		const auto first = arguments.find_first_not_of(whitespace);
-		if (first == std::wstring_view::npos) return PanelAction::None;
+		if (first == std::wstring_view::npos) return PanelLaunchOptions{};
 		arguments = arguments.substr(first, arguments.find_last_not_of(whitespace) - first + 1);
 		if (arguments.size() >= 2 && arguments.front() == L'"' && arguments.back() == L'"') {
 			arguments.remove_prefix(1);
 			arguments.remove_suffix(1);
 		}
-		if (arguments == L"--gui" || arguments == L"--gui-uiaccess") return PanelAction::None;
+		if (arguments == L"--gui") return PanelLaunchOptions{};
+		if (arguments == L"--gui-uiaccess") return PanelLaunchOptions{ PanelAction::None, PanelLaunchMode::ExpandForLock };
+		if (arguments == L"--gui-tray") return PanelLaunchOptions{ PanelAction::None, PanelLaunchMode::Tray };
 		const auto button = std::ranges::find_if(kButtons,
 			[arguments](const ActionButton& entry) { return arguments == entry.argument; });
-		if (button != kButtons.end()) return button->action;
+		if (button != kButtons.end()) return PanelLaunchOptions{ button->action };
 		return std::nullopt;
 	}
 
-	int RunLaunchPanel(HINSTANCE instance, int showCommand, PanelAction initialAction, bool expandForLock) {
+	int RunLaunchPanel(HINSTANCE instance, int showCommand, PanelLaunchOptions launch) {
 		Panel panel;
-		return panel.Run(instance, showCommand, initialAction, expandForLock);
+		return panel.Run(instance, showCommand, launch);
 	}
 
 }
