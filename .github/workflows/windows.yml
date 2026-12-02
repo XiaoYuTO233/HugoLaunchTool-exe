@@ -1,4 +1,4 @@
-name: Windows build and diagnostics tests
+name: Windows build and window interaction tests
 
 on:
   push:
@@ -11,6 +11,7 @@ permissions:
 jobs:
   build-test:
     runs-on: windows-2022
+    timeout-minutes: 10
     strategy:
       fail-fast: false
       matrix:
@@ -28,6 +29,14 @@ jobs:
         run: |
           & ./build/tests/${{ matrix.platform }}/WindowDiagnosticsTests.exe
           if ($LASTEXITCODE -ne 0) { throw "Window diagnostics tests failed: $LASTEXITCODE" }
+      - name: Build floating ball GUI tests
+        run: msbuild tests/FloatingBallUiTests.vcxproj /m /p:Configuration=Release /p:Platform=${{ matrix.platform }}
+      - name: Test floating ball and panel transitions
+        shell: pwsh
+        run: |
+          $program = (Resolve-Path ./build/${{ matrix.platform }}/Release/HugoLaunchTool.exe).Path
+          & ./build/tests/${{ matrix.platform }}/FloatingBallUiTests.exe $program
+          if ($LASTEXITCODE -ne 0) { throw "Floating ball GUI tests failed: $LASTEXITCODE" }
       - name: Smoke test diagnostic command
         shell: pwsh
         run: |

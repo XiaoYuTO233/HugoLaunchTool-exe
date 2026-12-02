@@ -126,6 +126,10 @@ namespace {
 		const auto scan = ScanTopLevelWindows();
 		Check(scan.enumerationError == ERROR_SUCCESS, "EnumWindows succeeds");
 		Check(scan.dpiError == ERROR_SUCCESS, "physical coordinate context succeeds");
+		const auto observation = FindLockWindow();
+		Check(observation.error == ERROR_SUCCESS, "stopping enumeration on a matching window is not an error");
+		Check(observation.target && observation.target->processId == fixture.process.dwProcessId,
+			"lightweight polling finds the real external exact-title fullscreen window");
 		int found = 0, matched = 0, hidden = 0, minimized = 0, nonFullscreen = 0, wrongTitle = 0;
 		for (const auto& item : scan.windows) {
 			if (item.processId != fixture.process.dwProcessId) continue;

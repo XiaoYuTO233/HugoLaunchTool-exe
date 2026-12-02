@@ -1,0 +1,259 @@
+#include <windows.h>
+#include "FloatingBall.h"
+#include "resource.h"
+
+#include <iostream>
+#include <optional>
+#include <stdexcept>
+#include <string>
+
+namespace {
+	int checks = 0;
+	void Check(bool passed, const char* message) {
+		++checks;
+		if (!passed) throw std::runtime_error(message);
+	}
+	void Pump() {
+		MSG message{};
+		while (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE)) {
+			TranslateMessage(&message); DispatchMessageW(&message);
+		}
+	}
+	template<class Predicate> void Wait(Predicate predicate, const char* message) {
+		const auto deadline = GetTickCount64() + 15000;
+		while (GetTickCount64() < deadline) {
+			Pump();
+			if (predicate()) { Check(true, message); return; }
+			Sleep(25);
+		}
+		Check(false, message);
+	}
+	bool Visible(HWND window) { return window && IsWindow(window) && IsWindowVisible(window); }
+	void Send(HWND window, UINT message, WPARAM wParam = 0, LPARAM lParam = 0) {
+		DWORD_PTR result = 0;
+		Check(SendMessageTimeoutW(window, message, wParam, lParam, SMTO_ABORTIFHUNG | SMTO_BLOCK,
+			5000, &result) != 0, "GUI message completed without a hang");
+	}
+	std::wstring Text(HWND window) {
+		wchar_t buffer[512]{};
+		DWORD_PTR result = 0;
+		if (!SendMessageTimeoutW(window, WM_GETTEXT, 512, reinterpret_cast<LPARAM>(buffer),
+			SMTO_ABORTIFHUNG | SMTO_BLOCK, 2000, &result)) return {};
+		return buffer;
+	}
+	struct WindowQuery {
+		DWORD pid = 0;
+		const wchar_t* name = nullptr;
+		HWND owner = nullptr, found = nullptr;
+	};
+	BOOL CALLBACK FindCallback(HWND window, LPARAM parameter) {
+		auto& query = *reinterpret_cast<WindowQuery*>(parameter);
+		DWORD pid = 0;
+		GetWindowThreadProcessId(window, &pid);
+		if (query.pid && query.pid != pid) return TRUE;
+		if (query.owner && GetWindow(window, GW_OWNER) != query.owner) return TRUE;
+		wchar_t name[256]{};
+		GetClassNameW(window, name, 256);
+		if (std::wstring(name) != query.name) return TRUE;
+		query.found = window;
+		return FALSE;
+	}
+	HWND Find(DWORD pid, const wchar_t* className) {
+		WindowQuery query{ pid, className };
+		EnumWindows(FindCallback, reinterpret_cast<LPARAM>(&query));
+		return query.found;
+	}
+	HWND OwnedDialog(HWND owner) {
+		WindowQuery query{ 0, L"#32770", owner };
+		EnumWindows(FindCallback, reinterpret_cast<LPARAM>(&query));
+		return query.found;
+	}
+
+	struct SettingsGuard {
+		static constexpr wchar_t keyName[] = L"Software\\HugoLaunchTool";
+		HKEY key = nullptr;
+		std::optional<DWORD> previousEnabled;
+		std::optional<POINT> previousPosition;
+		SettingsGuard() {
+			Check(RegCreateKeyExW(HKEY_CURRENT_USER, keyName, 0, nullptr, 0, KEY_QUERY_VALUE | KEY_SET_VALUE,
+				nullptr, &key, nullptr) == ERROR_SUCCESS, "open test settings");
+			DWORD value = 0, bytes = sizeof(value);
+			if (RegGetValueW(key, nullptr, L"AutomaticLockBall", RRF_RT_REG_DWORD, nullptr, &value, &bytes) == ERROR_SUCCESS) previousEnabled = value;
+			POINT position{};
+			bytes = sizeof(position);
+			if (RegGetValueW(key, nullptr, L"FloatingBallPosition", RRF_RT_REG_BINARY, nullptr, &position, &bytes) == ERROR_SUCCESS && bytes == sizeof(position)) previousPosition = position;
+			value = 1;
+			Check(RegSetValueExW(key, L"AutomaticLockBall", 0, REG_DWORD, reinterpret_cast<const BYTE*>(&value), sizeof(value)) == ERROR_SUCCESS, "enable automatic ball for tests");
+			RegDeleteValueW(key, L"FloatingBallPosition");
+		}
+		~SettingsGuard() {
+			if (!key) return;
+			if (previousEnabled) RegSetValueExW(key, L"AutomaticLockBall", 0, REG_DWORD,
+				reinterpret_cast<const BYTE*>(&*previousEnabled), sizeof(DWORD));
+			else RegDeleteValueW(key, L"AutomaticLockBall");
+			if (previousPosition) RegSetValueExW(key, L"FloatingBallPosition", 0, REG_BINARY,
+				reinterpret_cast<const BYTE*>(&*previousPosition), sizeof(POINT));
+			else RegDeleteValueW(key, L"FloatingBallPosition");
+			RegCloseKey(key);
+		}
+	};
+
+	struct App {
+		PROCESS_INFORMATION process{};
+		HWND panel = nullptr;
+		explicit App(const wchar_t* executable) {
+			auto command = L"\"" + std::wstring(executable) + L"\" --gui";
+			STARTUPINFOW startup{}; startup.cb = sizeof(startup);
+			Check(CreateProcessW(executable, command.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr,
+				&startup, &process) != FALSE, "start actual application");
+			Wait([&] { panel = Find(process.dwProcessId, L"#32770"); return panel != nullptr; }, "main panel was created");
+		}
+		~App() {
+			if (!process.hProcess) return;
+			if (IsWindow(panel)) PostMessageW(panel, WM_CLOSE, 0, 0);
+			if (WaitForSingleObject(process.hProcess, 5000) == WAIT_TIMEOUT) {
+				TerminateProcess(process.hProcess, 99); WaitForSingleObject(process.hProcess, 5000);
+			}
+			CloseHandle(process.hThread); CloseHandle(process.hProcess);
+		}
+		HWND Ball() const { return Find(process.dwProcessId, HugoLaunchTool::kFloatingBallClass); }
+		void Exited() {
+			Wait([&] { return WaitForSingleObject(process.hProcess, 0) == WAIT_OBJECT_0; }, "application fully exited");
+			DWORD code = 1;
+			GetExitCodeProcess(process.hProcess, &code);
+			Check(code == 0 && !IsWindow(panel) && !Ball(), "clean exit removed panel and floating ball");
+		}
+		void OpenBall() {
+			const HWND ball = Ball();
+			Check(Visible(ball), "ball is visible before click");
+			Send(ball, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(20, 20));
+			Send(ball, WM_LBUTTONUP, 0, MAKELPARAM(20, 20));
+			Wait([&] { return Visible(panel) && !Visible(Ball()); }, "ball click opens panel");
+			Check((GetWindowLongPtrW(panel, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0, "expanded lock panel is topmost");
+		}
+		void DragBall() {
+			struct CursorGuard {
+				POINT saved{};
+				CursorGuard() { GetCursorPos(&saved); }
+				~CursorGuard() { SetCursorPos(saved.x, saved.y); }
+			} cursor;
+			RECT before{};
+			const HWND ball = Ball();
+			GetWindowRect(ball, &before);
+			const int x = (before.left + before.right) / 2, y = (before.top + before.bottom) / 2;
+			Check(SetCursorPos(x, y) != FALSE, "position cursor for drag test");
+			Send(ball, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(20, 20));
+			Check(SetCursorPos(x - 64, y - 24) != FALSE, "move cursor while dragging");
+			Send(ball, WM_MOUSEMOVE, MK_LBUTTON, MAKELPARAM(-44, -4));
+			Send(ball, WM_LBUTTONUP, 0, MAKELPARAM(-44, -4));
+			RECT after{};
+			GetWindowRect(ball, &after);
+			Check(before.left != after.left || before.top != after.top, "drag moved floating ball");
+			Check(Visible(ball) && !Visible(panel), "drag did not expand panel");
+			Wait([&] {
+				POINT saved{}; DWORD bytes = sizeof(saved);
+				return RegGetValueW(HKEY_CURRENT_USER, SettingsGuard::keyName, L"FloatingBallPosition",
+					RRF_RT_REG_BINARY, nullptr, &saved, &bytes) == ERROR_SUCCESS && saved.x == after.left && saved.y == after.top;
+			}, "dragged position was saved");
+		}
+	};
+
+	struct Lock {
+		HWND window = nullptr;
+		Lock() {
+			WNDCLASSW klass{};
+			klass.lpfnWndProc = DefWindowProcW;
+			klass.hInstance = GetModuleHandleW(nullptr);
+			klass.lpszClassName = L"HugoLaunchTool.UiTestLock";
+			RegisterClassW(&klass);
+			MONITORINFO info{}; info.cbSize = sizeof(info);
+			Check(GetMonitorInfoW(MonitorFromPoint({ 0, 0 }, MONITOR_DEFAULTTOPRIMARY), &info) != FALSE, "find fixture monitor");
+			const auto& r = info.rcMonitor;
+			window = CreateWindowExW(WS_EX_TOPMOST, klass.lpszClassName, L"希沃管家", WS_POPUP,
+				r.left, r.top, r.right - r.left, r.bottom - r.top, nullptr, nullptr, klass.hInstance, nullptr);
+			Check(window != nullptr, "create simulated lock window");
+		}
+		~Lock() { if (window) DestroyWindow(window); }
+		void Show() { ShowWindow(window, SW_SHOWNOACTIVATE); }
+		void Hide() { ShowWindow(window, SW_HIDE); }
+	};
+
+	void VisibleSession(const wchar_t* executable) {
+		App app(executable);
+		Wait([&] { return Visible(app.panel); }, "normal startup displays existing panel");
+		Check(!Visible(app.Ball()), "no floating ball without lock");
+		if (Text(GetDlgItem(app.panel, IDC_LAUNCH_PERMISSION)) == L"权限：管理员") {
+			Send(GetDlgItem(app.panel, IDC_LAUNCH_MONITOR), BM_CLICK);
+			Wait([&] { return Text(GetDlgItem(app.panel, IDC_LAUNCH_MONITOR_STATUS)).find(L"运行中") != std::wstring::npos; }, "normal-mode monitor starts");
+			PostMessageW(app.panel, WM_CLOSE, 0, 0);
+			Wait([&] { return OwnedDialog(app.panel) != nullptr; }, "normal close retains monitor confirmation dialog");
+			Send(OwnedDialog(app.panel), WM_COMMAND, MAKEWPARAM(IDCANCEL, BN_CLICKED));
+			Wait([&] { return OwnedDialog(app.panel) == nullptr; }, "normal close confirmation can be cancelled");
+			Send(GetDlgItem(app.panel, IDC_LAUNCH_MONITOR), BM_CLICK);
+			Wait([&] { return Text(GetDlgItem(app.panel, IDC_LAUNCH_MONITOR_STATUS)).find(L"已停止") != std::wstring::npos; }, "normal monitor can still stop");
+		}
+		Lock lock; lock.Show();
+		Wait([&] { return Visible(app.Ball()) && !Visible(app.panel); }, "lock appearance switches to ball");
+		RECT rect{};
+		GetWindowRect(app.Ball(), &rect);
+		Check(rect.right - rect.left == MulDiv(48, static_cast<int>(GetDpiForWindow(app.Ball())), 96), "ball uses 48 DIP size");
+		app.DragBall();
+		app.OpenBall();
+		PostMessageW(app.panel, WM_SYSCOMMAND, SC_MINIMIZE, 0);
+		Wait([&] { return Visible(app.Ball()) && !Visible(app.panel); }, "lock minimize returns to ball");
+		app.OpenBall();
+		lock.Hide();
+		Wait([&] { return Visible(app.panel) && !Visible(app.Ball()) &&
+			!(GetWindowLongPtrW(app.panel, GWL_EXSTYLE) & WS_EX_TOPMOST); }, "lock disappearance restores ordinary visible panel");
+		lock.Show();
+		Wait([&] { return Visible(app.Ball()) && !Visible(app.panel); }, "next lock appearance starts with ball again");
+		app.OpenBall();
+		if (Text(GetDlgItem(app.panel, IDC_LAUNCH_PERMISSION)) == L"权限：管理员") {
+			Send(GetDlgItem(app.panel, IDC_LAUNCH_MONITOR), BM_CLICK);
+			Wait([&] { return Text(GetDlgItem(app.panel, IDC_LAUNCH_MONITOR_STATUS)).find(L"运行中") != std::wstring::npos; }, "start monitor before closing lock panel");
+		}
+		PostMessageW(app.panel, WM_CLOSE, 0, 0);
+		app.Exited();
+	}
+	void TraySession(const wchar_t* executable) {
+		App app(executable);
+		Wait([&] { return Visible(app.panel); }, "normal panel ready for minimize");
+		PostMessageW(app.panel, WM_SYSCOMMAND, SC_MINIMIZE, 0);
+		Wait([&] { return !Visible(app.panel); }, "normal minimize keeps tray behavior");
+		Check(!Visible(app.Ball()), "normal minimize does not show ball");
+		Lock lock; lock.Show();
+		Wait([&] { return Visible(app.Ball()); }, "lock appears while application is in tray");
+		app.OpenBall();
+		lock.Hide();
+		Wait([&] { return !Visible(app.Ball()) && !Visible(app.panel); }, "unlock restores prior tray state");
+		PostMessageW(app.panel, WM_CLOSE, 0, 0);
+		app.Exited();
+	}
+	void ExistingLockSession(const wchar_t* executable) {
+		Lock lock; lock.Show();
+		App app(executable);
+		Wait([&] { return Visible(app.Ball()) && !Visible(app.panel); }, "startup during lock displays ball");
+		app.OpenBall();
+		Send(GetDlgItem(app.panel, IDC_LAUNCH_AUTO_BALL), BM_CLICK);
+		Wait([&] { return Visible(app.panel) && !Visible(app.Ball()) &&
+			!(GetWindowLongPtrW(app.panel, GWL_EXSTYLE) & WS_EX_TOPMOST); }, "disabling option restores ordinary mode while lock remains");
+		Send(GetDlgItem(app.panel, IDC_LAUNCH_AUTO_BALL), BM_CLICK);
+		Wait([&] { return Visible(app.Ball()) && !Visible(app.panel); }, "reenabling option resumes lock detection");
+		PostMessageW(app.Ball(), WM_CLOSE, 0, 0);
+		app.Exited();
+	}
+}
+
+int wmain(int argc, wchar_t** argv) {
+	SetProcessDPIAware();
+	if (argc != 2) { std::cerr << "Usage: FloatingBallUiTests.exe <HugoLaunchTool.exe>\n"; return 2; }
+	try {
+		SettingsGuard settings;
+		VisibleSession(argv[1]);
+		TraySession(argv[1]);
+		ExistingLockSession(argv[1]);
+		std::cout << "PASS: " << checks << " floating ball GUI checks\n";
+		return 0;
+	}
+	catch (const std::exception& error) { std::cerr << "FAIL: " << error.what() << '\n'; return 1; }
+}

@@ -3,6 +3,7 @@
 #include <windows.h>
 
 #include <exception>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -46,10 +47,23 @@ namespace HugoLaunchTool {
 		DWORD dpiError = ERROR_SUCCESS;
 	};
 
+	struct LockWindowTarget {
+		HWND window = nullptr;
+		DWORD processId = 0;
+		RECT monitorRect{};
+	};
+
+	struct LockWindowObservation {
+		std::optional<LockWindowTarget> target;
+		DWORD error = ERROR_SUCCESS;
+	};
+
 	// Coordinates are physical pixels. Compare all four edges, including on negative-coordinate monitors.
 	bool CoversMonitor(const RECT& window, const RECT& monitor, int tolerance = 8) noexcept;
 	WindowMatchReason EvaluateLockWindow(const WindowDiagnostic& window) noexcept;
 	WindowScanResult ScanTopLevelWindows();
+	// Lightweight polling path: no executable paths, class names or diagnostic report allocations.
+	LockWindowObservation FindLockWindow();
 	std::wstring FormatWindowDiagnostics(const WindowScanResult& scan);
 
 }

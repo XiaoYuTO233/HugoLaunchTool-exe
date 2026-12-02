@@ -1,4 +1,5 @@
 #include "LockWindowDetector.h"
+#include "DpiContext.h"
 
 #include <dwmapi.h>
 
@@ -11,23 +12,6 @@
 
 namespace HugoLaunchTool {
 	namespace {
-		class PhysicalCoordinates {
-		public:
-			PhysicalCoordinates() {
-				if (!setContext_) { error = ERROR_CALL_NOT_IMPLEMENTED; return; }
-				previous_ = setContext_(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-				if (!previous_) previous_ = setContext_(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE);
-				if (!previous_) error = GetLastError();
-			}
-			~PhysicalCoordinates() { if (previous_) setContext_(previous_); }
-			DWORD error = ERROR_SUCCESS;
-		private:
-			using SetContext = DPI_AWARENESS_CONTEXT(WINAPI*)(DPI_AWARENESS_CONTEXT);
-			SetContext setContext_ = reinterpret_cast<SetContext>(
-				GetProcAddress(GetModuleHandleW(L"user32.dll"), "SetThreadDpiAwarenessContext"));
-			DPI_AWARENESS_CONTEXT previous_ = nullptr;
-		};
-
 		std::wstring ReadTitle(HWND window, DWORD& error) {
 			SetLastError(ERROR_SUCCESS);
 			const int length = GetWindowTextLengthW(window);
@@ -112,6 +96,42 @@ namespace HugoLaunchTool {
 			return TRUE;
 		}
 
+		struct FindContext {
+			LockWindowObservation result;
+			std::exception_ptr failure;
+		};
+
+		BOOL CALLBACK FindCallback(HWND handle, LPARAM parameter) noexcept {
+			auto& context = *reinterpret_cast<FindContext*>(parameter);
+			try {
+				DWORD pid = 0;
+				if (!GetWindowThreadProcessId(handle, &pid) || pid == GetCurrentProcessId() ||
+					!IsWindowVisible(handle) || IsIconic(handle)) return TRUE;
+				DWORD error = 0;
+				if (ReadTitle(handle, error) != kLockWindowTitle || error) return TRUE;
+				DWORD cloaked = 0;
+				if (SUCCEEDED(DwmGetWindowAttribute(handle, DWMWA_CLOAKED, &cloaked, sizeof(cloaked))) && cloaked) return TRUE;
+				RECT bounds{};
+				MONITORINFO monitor{};
+				monitor.cbSize = sizeof(monitor);
+				if (!GetWindowRect(handle, &bounds) ||
+					!GetMonitorInfoW(MonitorFromWindow(handle, MONITOR_DEFAULTTONEAREST), &monitor)) {
+					context.result.error = GetLastError();
+					if (!context.result.error) context.result.error = ERROR_GEN_FAILURE;
+					return TRUE;
+				}
+				DWORD currentPid = 0;
+				if (CoversMonitor(bounds, monitor.rcMonitor) && GetWindowThreadProcessId(handle, &currentPid) &&
+					currentPid == pid && IsWindowVisible(handle) && !IsIconic(handle)) {
+					context.result.target = LockWindowTarget{ handle, pid, monitor.rcMonitor };
+					context.result.error = ERROR_SUCCESS;
+					return FALSE;
+				}
+			}
+			catch (...) { context.failure = std::current_exception(); return FALSE; }
+			return TRUE;
+		}
+
 		const wchar_t* ReasonText(WindowMatchReason reason) {
 			switch (reason) {
 			case WindowMatchReason::Matched: return L"匹配：标题为希沃管家且覆盖所在显示器";
@@ -182,6 +202,21 @@ namespace HugoLaunchTool {
 		}
 		if (context.failure) std::rethrow_exception(context.failure);
 		return std::move(context.result);
+	}
+
+	LockWindowObservation FindLockWindow() {
+		const PhysicalCoordinates coordinates;
+		if (coordinates.error) return { {}, coordinates.error };
+		FindContext context;
+		SetLastError(ERROR_SUCCESS);
+		const BOOL completed = EnumWindows(FindCallback, reinterpret_cast<LPARAM>(&context));
+		if (context.failure) std::rethrow_exception(context.failure);
+		// A FALSE return is expected when the callback stops after finding a target.
+		if (!completed && !context.result.target) {
+			context.result.error = GetLastError();
+			if (!context.result.error) context.result.error = ERROR_GEN_FAILURE;
+		}
+		return context.result;
 	}
 
 	std::wstring FormatWindowDiagnostics(const WindowScanResult& scan) {

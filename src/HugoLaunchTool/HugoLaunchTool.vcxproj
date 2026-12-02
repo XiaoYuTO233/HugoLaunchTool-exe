@@ -147,6 +147,7 @@
     <ClCompile Include="LaunchOperations.cpp" />
     <ClCompile Include="LaunchPanel.cpp" />
     <ClCompile Include="LockWindowDetector.cpp" />
+    <ClCompile Include="FloatingBall.cpp" />
     <ClCompile Include="..\..\third_party\WinUtils\src\AWDef.cpp" />
     <ClCompile Include="..\..\third_party\WinUtils\src\CmdParser.cpp" />
     <ClCompile Include="..\..\third_party\WinUtils\src\Console.cpp" />
@@ -159,6 +160,8 @@
     <ClInclude Include="LaunchOperations.h" />
     <ClInclude Include="LaunchPanel.h" />
     <ClInclude Include="LockWindowDetector.h" />
+    <ClInclude Include="DpiContext.h" />
+    <ClInclude Include="FloatingBall.h" />
     <ClInclude Include="resource.h" />
     <ClInclude Include="..\..\third_party\WinUtils\include\WinUtils\AWDef.h" />
     <ClInclude Include="..\..\third_party\WinUtils\include\WinUtils\CmdParser.h" />

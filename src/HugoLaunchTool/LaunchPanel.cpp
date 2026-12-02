@@ -5,6 +5,8 @@
 #include "LaunchPanel.h"
 #include "LaunchMessages.h"
 #include "LockWindowDetector.h"
+#include "DpiContext.h"
+#include "FloatingBall.h"
 #include "resource.h"
 
 #include <shellapi.h>
@@ -24,11 +26,30 @@ namespace HugoLaunchTool {
 		constexpr UINT kWorkerUpdate = WM_APP + 1;
 		constexpr UINT kInitialAction = WM_APP + 2;
 		constexpr UINT kTrayEvent = WM_APP + 3;
+		constexpr UINT kBallActivate = WM_APP + 4;
+		constexpr UINT kBallMoved = WM_APP + 5;
+		constexpr UINT kBallExit = WM_APP + 6;
 		constexpr UINT kTrayIconId = 1;
 		constexpr UINT_PTR kServiceTimer = 1;
+		constexpr UINT_PTR kLockTimer = 2;
+		constexpr UINT_PTR kTopmostTimer = 3;
 		constexpr UINT kServiceRefreshMs = 3000;
 		constexpr std::size_t kHistoryLimit = 16000;
 		constexpr wchar_t kLogFileName[] = L"HugoLaunchTool.log";
+		constexpr wchar_t kSettingsKey[] = L"Software\\HugoLaunchTool";
+		constexpr wchar_t kAutoBallSetting[] = L"AutomaticLockBall";
+		constexpr wchar_t kBallPositionSetting[] = L"FloatingBallPosition";
+
+		enum class LockPresentation { Normal, Ball, Panel };
+
+		LSTATUS SaveSetting(const wchar_t* name, DWORD type, const void* data, DWORD size) {
+			HKEY key = nullptr;
+			const auto opened = RegCreateKeyExW(HKEY_CURRENT_USER, kSettingsKey, 0, nullptr, 0, KEY_SET_VALUE, nullptr, &key, nullptr);
+			if (opened != ERROR_SUCCESS) return opened;
+			const auto written = RegSetValueExW(key, name, 0, type, static_cast<const BYTE*>(data), size);
+			RegCloseKey(key);
+			return written;
+		}
 
 		enum TrayCommand : UINT { OpenPanel = 1, StopTrayMonitor, ExitPanel };
 
@@ -50,7 +71,8 @@ namespace HugoLaunchTool {
 			IDC_LAUNCH_STATUS_GROUP, IDC_LAUNCH_PERMISSION, IDC_LAUNCH_SERVICE,
 			IDC_LAUNCH_MONITOR_STATUS, IDC_LAUNCH_SUMMARY, IDC_LAUNCH_DETAILS_LABEL,
 			IDC_LAUNCH_DETAILS, IDC_LAUNCH_OPEN_LOG, IDC_LAUNCH_STARTUP, IDC_LAUNCH_KILL,
-			IDC_LAUNCH_MONITOR, IDC_LAUNCH_RESTART, IDC_LAUNCH_START, IDC_LAUNCH_DIAGNOSE_WINDOWS
+			IDC_LAUNCH_MONITOR, IDC_LAUNCH_RESTART, IDC_LAUNCH_START, IDC_LAUNCH_DIAGNOSE_WINDOWS,
+			IDC_LAUNCH_AUTO_BALL
 		};
 
 		bool IsServiceAction(PanelAction action) {
@@ -61,17 +83,21 @@ namespace HugoLaunchTool {
 			return { L"操作失败", WinUtils::ConvertString<std::wstring>(error.what()), true };
 		}
 
-		enum class UpdateKind { MonitorReport, ActionComplete, ServiceStatus, WindowDiagnostics };
+		enum class UpdateKind { MonitorReport, ActionComplete, ServiceStatus, WindowDiagnostics, LockObservation };
 
 		struct WorkerUpdate {
 			UpdateKind kind;
 			OperationMessage message;
 			std::optional<ServiceStatusResult> status;
+			std::optional<LockWindowObservation> lockObservation{};
 		};
 
 		class Panel {
 		public:
 			int Run(HINSTANCE instance, int showCommand, PanelAction initialAction) {
+				const PhysicalCoordinates coordinates;
+				initialShowCommand_ = showCommand == SW_HIDE ? SW_SHOWNORMAL : showCommand;
+				preferLockPanel_ = initialAction != PanelAction::None;
 				const HWND window = CreateDialogParamW(instance, MAKEINTRESOURCEW(IDD_LAUNCH_PANEL), nullptr,
 					DialogProc, reinterpret_cast<LPARAM>(this));
 				if (!window) {
@@ -81,7 +107,7 @@ namespace HugoLaunchTool {
 					return 1;
 				}
 
-				ShowWindow(window, showCommand == SW_HIDE ? SW_SHOWNORMAL : showCommand);
+				if (!initialDisplayPending_) ShowWindow(window, initialShowCommand_);
 				if (initialAction != PanelAction::None) {
 					PostMessageW(window, kInitialAction, static_cast<WPARAM>(initialAction), 0);
 				}
@@ -130,18 +156,36 @@ namespace HugoLaunchTool {
 					return FALSE;
 				case WM_DESTROY:
 					KillTimer(window_, kServiceTimer);
+					KillTimer(window_, kLockTimer);
+					KillTimer(window_, kTopmostTimer);
+					ball_.Destroy();
 					if (trayRegistered_) Shell_NotifyIconW(NIM_DELETE, &trayIcon_);
 					PostQuitMessage(0);
 					return TRUE;
 				case WM_SIZE:
-					if (wParam == SIZE_MINIMIZED) MinimizeToTray();
+					if (wParam == SIZE_MINIMIZED && !changingPresentation_) MinimizeToTray();
 					else Resize(LOWORD(lParam), HIWORD(lParam));
 					return TRUE;
+				case WM_DPICHANGED: {
+					const auto& rect = *reinterpret_cast<const RECT*>(lParam);
+					SetWindowPos(window_, nullptr, rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top,
+						SWP_NOZORDER | SWP_NOACTIVATE);
+					return TRUE;
+				}
+				case WM_EXITSIZEMOVE:
+					if (lockPresentation_ == LockPresentation::Panel) panelPlacementChanged_ = true;
+					return FALSE;
+				case WM_SYSCOMMAND:
+					if (lockPresentation_ == LockPresentation::Panel &&
+						((wParam & 0xFFF0) == SC_MAXIMIZE || (wParam & 0xFFF0) == SC_RESTORE)) panelPlacementChanged_ = true;
+					return FALSE;
 				case WM_GETMINMAXINFO:
 					if (!initialDpi_) return FALSE;
 					SetMinimumSize(*reinterpret_cast<MINMAXINFO*>(lParam));
 					return TRUE;
 				case WM_TIMER:
+					if (wParam == kLockTimer) { RefreshLockWindow(); return TRUE; }
+					if (wParam == kTopmostTimer) { MaintainLockPresentation(); return TRUE; }
 					if (wParam != kServiceTimer) return FALSE;
 					ApplyUpdates();
 					if (hiddenToTray_ && !closing_) RefreshTrayTooltip();
@@ -152,6 +196,18 @@ namespace HugoLaunchTool {
 					return TRUE;
 				case kTrayEvent:
 					HandleTrayEvent(wParam, lParam);
+					return TRUE;
+				case kBallActivate:
+					if (!closing_ && lockPresentation_ == LockPresentation::Ball) ExpandLockPanel();
+					return TRUE;
+				case kBallMoved:
+					ballPosition_ = ball_.Position();
+					if (const auto error = SaveSetting(kBallPositionSetting, REG_BINARY, &*ballPosition_, sizeof(POINT))) {
+						AppendActivity({ L"悬浮球位置未能保存", L"Windows 错误码 " + std::to_wstring(error), true });
+					}
+					return TRUE;
+				case kBallExit:
+					if (lockPresentation_ != LockPresentation::Normal) BeginClose();
 					return TRUE;
 				case kInitialAction:
 					if (elevated_) SelectAction(static_cast<PanelAction>(wParam));
@@ -187,6 +243,152 @@ namespace HugoLaunchTool {
 				RefreshControls();
 				SetTimer(window_, kServiceTimer, kServiceRefreshMs, nullptr);
 				RefreshServiceStatus();
+				DWORD enabled = 1, bytes = sizeof(enabled);
+				if (RegGetValueW(HKEY_CURRENT_USER, kSettingsKey, kAutoBallSetting, RRF_RT_REG_DWORD,
+					nullptr, &enabled, &bytes) == ERROR_SUCCESS) autoBallEnabled_ = enabled != 0;
+				POINT position{};
+				bytes = sizeof(position);
+				if (RegGetValueW(HKEY_CURRENT_USER, kSettingsKey, kBallPositionSetting, RRF_RT_REG_BINARY,
+					nullptr, &position, &bytes) == ERROR_SUCCESS && bytes == sizeof(position)) ballPosition_ = position;
+				CheckDlgButton(window_, IDC_LAUNCH_AUTO_BALL, autoBallEnabled_ ? BST_CHECKED : BST_UNCHECKED);
+				initialDisplayPending_ = autoBallEnabled_;
+				SetTimer(window_, kLockTimer, 500, nullptr);
+				RefreshLockWindow();
+			}
+
+			void ShowInitialPanel() {
+				if (std::exchange(initialDisplayPending_, false) && !closing_) ShowWindow(window_, initialShowCommand_);
+			}
+
+			void RefreshLockWindow() {
+				if (closing_ || !autoBallEnabled_ || lockWorker_.joinable()) return;
+				try {
+					lockWorker_ = std::jthread([this] {
+						LockWindowObservation observation;
+						try { observation = FindLockWindow(); }
+						catch (const std::exception&) { observation.error = ERROR_UNHANDLED_EXCEPTION; }
+						Publish({ UpdateKind::LockObservation, {}, std::nullopt, observation });
+					});
+				}
+				catch (const std::exception& error) { AppendActivity(ExceptionMessage(error)); ShowInitialPanel(); }
+			}
+
+			void ApplyLockObservation(const LockWindowObservation& observation) {
+				if (closing_ || !autoBallEnabled_) return;
+				if (observation.error) {
+					if (lastLockError_ != observation.error) AppendActivity({ L"自动锁屏检测暂时失败",
+						L"Windows 错误码 " + std::to_wstring(observation.error), true });
+					lastLockError_ = observation.error;
+					missingLockSince_ = 0;
+					ShowInitialPanel();
+					return;
+				}
+				lastLockError_ = ERROR_SUCCESS;
+				if (choosingAction_) return;
+				if (observation.target) {
+					missingLockSince_ = 0;
+					const bool changedMonitor = !lockTarget_ || !EqualRect(&lockTarget_->monitorRect, &observation.target->monitorRect);
+					lockTarget_ = observation.target;
+					if (lockPresentation_ == LockPresentation::Normal) EnterLockMode();
+					else if (changedMonitor && lockPresentation_ == LockPresentation::Ball) ShowFloatingBall();
+				}
+				else {
+					ShowInitialPanel();
+					if (lockPresentation_ != LockPresentation::Normal) {
+						if (!missingLockSince_) missingLockSince_ = GetTickCount64();
+						else if (GetTickCount64() - missingLockSince_ >= 1000) LeaveLockMode();
+					}
+				}
+				preferLockPanel_ = false;
+			}
+
+			void EnterLockMode() {
+				normalPlacement_.length = sizeof(normalPlacement_);
+				GetWindowPlacement(window_, &normalPlacement_);
+				normalWasTray_ = hiddenToTray_;
+				normalWasVisible_ = initialDisplayPending_ || IsWindowVisible(window_);
+				normalWasTopmost_ = (GetWindowLongPtrW(window_, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0;
+				if (initialDisplayPending_) normalPlacement_.showCmd = initialShowCommand_;
+				initialDisplayPending_ = false;
+				panelPlacementChanged_ = false;
+				hiddenToTray_ = false;
+				lockPresentation_ = LockPresentation::Ball;
+				SetTimer(window_, kTopmostTimer, 100, nullptr);
+				AppendActivity({ L"检测到希沃锁屏，已启用悬浮球模式", {}, false });
+				if (preferLockPanel_) ExpandLockPanel();
+				else ShowFloatingBall();
+			}
+
+			void ShowFloatingBall() {
+				if (closing_ || !lockTarget_) return;
+				lockPresentation_ = LockPresentation::Ball;
+				if (!ball_.Show(window_, kBallActivate, kBallMoved, kBallExit, lockTarget_->monitorRect, ballPosition_)) {
+					AppendActivity({ L"无法显示悬浮球，已打开操作面板", L"Windows 错误码 " + std::to_wstring(GetLastError()), true });
+					ExpandLockPanel();
+					return;
+				}
+				ShowWindow(window_, SW_HIDE);
+			}
+
+			void ExpandLockPanel() {
+				if (closing_ || !lockTarget_) return;
+				ball_.Hide();
+				lockPresentation_ = LockPresentation::Panel;
+				changingPresentation_ = true;
+				ShowWindow(window_, IsIconic(window_) ? SW_RESTORE : SW_SHOW);
+				if (!panelPlacementChanged_) {
+					RECT rect{};
+					GetWindowRect(window_, &rect);
+					const auto& screen = lockTarget_->monitorRect;
+					const int width = (std::min)(rect.right - rect.left, screen.right - screen.left);
+					const int height = (std::min)(rect.bottom - rect.top, screen.bottom - screen.top);
+					SetWindowPos(window_, HWND_TOPMOST, screen.left + (screen.right - screen.left - width) / 2,
+						screen.top + (screen.bottom - screen.top - height) / 2, width, height, SWP_NOACTIVATE);
+				}
+				changingPresentation_ = false;
+				MaintainLockPresentation();
+				SetForegroundWindow(window_);
+			}
+
+			void MaintainLockPresentation() {
+				if (closing_ || choosingAction_) return;
+				if (lockPresentation_ == LockPresentation::Ball) ball_.KeepOnTop();
+				else if (lockPresentation_ == LockPresentation::Panel && IsWindowVisible(window_)) {
+					SetWindowPos(window_, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+				}
+			}
+
+			void LeaveLockMode() {
+				if (lockPresentation_ == LockPresentation::Normal) return;
+				ball_.Hide();
+				KillTimer(window_, kTopmostTimer);
+				if (panelPlacementChanged_) GetWindowPlacement(window_, &normalPlacement_);
+				lockPresentation_ = LockPresentation::Normal;
+				lockTarget_.reset();
+				missingLockSince_ = 0;
+				changingPresentation_ = true;
+				SetWindowPos(window_, normalWasTopmost_ ? HWND_TOPMOST : HWND_NOTOPMOST,
+					0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+				hiddenToTray_ = normalWasTray_;
+				if (normalWasTray_ || !normalWasVisible_) normalPlacement_.showCmd = SW_HIDE;
+				SetWindowPlacement(window_, &normalPlacement_);
+				if (normalWasTray_ || !normalWasVisible_) ShowWindow(window_, SW_HIDE);
+				changingPresentation_ = false;
+				if (normalWasTray_ && !EnsureTrayIcon()) ShowTrayFailure();
+				AppendActivity({ L"希沃锁屏已消失，已恢复普通模式", {}, false });
+			}
+
+			void ToggleAutomaticBall() {
+				if (closing_) return;
+				const DWORD enabled = IsDlgButtonChecked(window_, IDC_LAUNCH_AUTO_BALL) == BST_CHECKED;
+				if (const auto error = SaveSetting(kAutoBallSetting, REG_DWORD, &enabled, sizeof(enabled))) {
+					CheckDlgButton(window_, IDC_LAUNCH_AUTO_BALL, autoBallEnabled_ ? BST_CHECKED : BST_UNCHECKED);
+					AppendActivity({ L"无法保存自动悬浮球设置", L"Windows 错误码 " + std::to_wstring(error), true });
+					return;
+				}
+				autoBallEnabled_ = enabled != 0;
+				if (autoBallEnabled_) RefreshLockWindow();
+				else { LeaveLockMode(); ShowInitialPanel(); }
 			}
 
 			void SetTrayTooltip() {
@@ -223,6 +425,7 @@ namespace HugoLaunchTool {
 
 			void MinimizeToTray() {
 				if (closing_ || hiddenToTray_) return;
+				if (lockPresentation_ != LockPresentation::Normal) { ShowFloatingBall(); return; }
 				if (!EnsureTrayIcon()) {
 					ShowTrayFailure();
 					return;
@@ -232,6 +435,7 @@ namespace HugoLaunchTool {
 			}
 
 			void RestorePanel() {
+				if (lockPresentation_ != LockPresentation::Normal) { ExpandLockPanel(); return; }
 				hiddenToTray_ = false;
 				ShowWindow(window_, IsIconic(window_) ? SW_RESTORE : SW_SHOW);
 				SetForegroundWindow(window_);
@@ -309,7 +513,7 @@ namespace HugoLaunchTool {
 						x += dx;
 						y += dy;
 					}
-					else if (id == IDC_LAUNCH_STARTUP || id == IDC_LAUNCH_DIAGNOSE_WINDOWS) {
+					else if (id == IDC_LAUNCH_STARTUP || id == IDC_LAUNCH_DIAGNOSE_WINDOWS || id == IDC_LAUNCH_AUTO_BALL) {
 						y += dy;
 					}
 					else {
@@ -321,6 +525,7 @@ namespace HugoLaunchTool {
 			}
 
 			bool HandleCommand(int command) {
+				if (command == IDC_LAUNCH_AUTO_BALL) { ToggleAutomaticBall(); return true; }
 				if (command == IDCANCEL) {
 					ConfirmClose();
 					return true;
@@ -534,6 +739,10 @@ namespace HugoLaunchTool {
 						AppendActivity(update.message);
 						RefreshControls();
 						break;
+					case UpdateKind::LockObservation:
+						lockWorker_.join();
+						if (update.lockObservation) ApplyLockObservation(*update.lockObservation);
+						break;
 					}
 				}
 				TryClose();
@@ -581,6 +790,7 @@ namespace HugoLaunchTool {
 				EnableWindow(GetDlgItem(window_, IDC_LAUNCH_OPEN_LOG), !closing_);
 				EnableWindow(GetDlgItem(window_, IDC_LAUNCH_STARTUP), !closing_);
 				EnableWindow(GetDlgItem(window_, IDC_LAUNCH_DIAGNOSE_WINDOWS), !closing_ && !diagnosticWorker_.joinable());
+				EnableWindow(GetDlgItem(window_, IDC_LAUNCH_AUTO_BALL), !closing_);
 				RefreshTrayTooltip();
 			}
 
@@ -657,6 +867,7 @@ namespace HugoLaunchTool {
 
 			void ConfirmClose() {
 				if (closing_ || choosingAction_) return;
+				if (lockPresentation_ != LockPresentation::Normal) { BeginClose(); return; }
 				if (active_ == PanelAction::Monitor && !stoppingMonitor_) {
 					choosingAction_ = true;
 					const auto choice = DialogBoxParamW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(IDD_LAUNCH_CLOSE),
@@ -686,17 +897,20 @@ namespace HugoLaunchTool {
 			void BeginClose() {
 				if (closing_) return;
 				closing_ = true;
+				KillTimer(window_, kLockTimer);
+				KillTimer(window_, kTopmostTimer);
+				ball_.Hide();
 				queued_ = PanelAction::None;
 				if (active_ == PanelAction::Monitor) StopMonitor();
 				else RefreshControls();
-				if (actionWorker_.joinable() || statusWorker_.joinable() || diagnosticWorker_.joinable()) {
+				if (actionWorker_.joinable() || statusWorker_.joinable() || diagnosticWorker_.joinable() || lockWorker_.joinable()) {
 					SetDlgItemTextW(window_, IDC_LAUNCH_SUMMARY, L"正在等待当前操作完成后退出…");
 				}
 				TryClose();
 			}
 
 			void TryClose() const {
-				if (closing_ && !actionWorker_.joinable() && !statusWorker_.joinable() && !diagnosticWorker_.joinable()) DestroyWindow(window_);
+				if (closing_ && !actionWorker_.joinable() && !statusWorker_.joinable() && !diagnosticWorker_.joinable() && !lockWorker_.joinable()) DestroyWindow(window_);
 			}
 
 			HWND window_ = nullptr;
@@ -724,6 +938,18 @@ namespace HugoLaunchTool {
 			std::jthread actionWorker_;
 			std::jthread statusWorker_;
 			std::jthread diagnosticWorker_;
+			std::jthread lockWorker_;
+			FloatingBall ball_;
+			LockPresentation lockPresentation_ = LockPresentation::Normal;
+			std::optional<LockWindowTarget> lockTarget_;
+			std::optional<POINT> ballPosition_;
+			WINDOWPLACEMENT normalPlacement_{};
+			bool autoBallEnabled_ = true, initialDisplayPending_ = false, preferLockPanel_ = false;
+			bool normalWasTray_ = false, normalWasVisible_ = true, normalWasTopmost_ = false;
+			bool changingPresentation_ = false, panelPlacementChanged_ = false;
+			int initialShowCommand_ = SW_SHOWNORMAL;
+			ULONGLONG missingLockSince_ = 0;
+			DWORD lastLockError_ = ERROR_SUCCESS;
 		};
 	}
 
