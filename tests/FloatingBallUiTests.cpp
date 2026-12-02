@@ -162,7 +162,7 @@ namespace {
 			Send(ball, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(20, 20));
 			Send(ball, WM_LBUTTONUP, 0, MAKELPARAM(20, 20));
 			Wait([&] { return Visible(panel) && !Visible(Ball()); }, "ball click opens panel");
-			Check((GetWindowLongPtrW(panel, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0, "expanded lock panel is topmost");
+			Wait([&] { return (GetWindowLongPtrW(panel, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0; }, "expanded lock panel is topmost");
 		}
 		void DragBall() {
 			RECT before{};

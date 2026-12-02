@@ -1,6 +1,6 @@
 ﻿[CmdletBinding(SupportsShouldProcess = $true)]
 param(
-    [string]$ExecutablePath = (Join-Path $PSScriptRoot 'HugoLaunchTool-UIAccess.exe'),
+    [string]$ExecutablePath,
     [switch]$TrustLocalCertificate,
     [switch]$Launch,
     [switch]$CreateShortcuts,
@@ -10,6 +10,7 @@ param(
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 if ($EasySetup) { $CreateShortcuts = $true; $Launch = $true }
+if (-not $ExecutablePath) { $ExecutablePath = Join-Path $PSScriptRoot 'HugoLaunchTool-UIAccess.exe' }
 $source = (Resolve-Path -LiteralPath $ExecutablePath).ProviderPath
 $image = [IO.File]::ReadAllBytes($source)
 if ($image.Length -lt 64 -or $image[0] -ne 0x4d -or $image[1] -ne 0x5a) { throw 'The input is not a Windows executable.' }
