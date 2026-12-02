@@ -1,8 +1,9 @@
-Built from source commit: 73256902a30ac3b7a5162b2cb6686de90e6db9e9
-Windows build and test run: https://github.com/XiaoYuTO233/HugoLaunchTool-exe/actions/runs/46893839606
+Built from source commit: ff153dc584952126cc0268c7520fa69bf28dfb6e
+Windows build and test run: https://github.com/XiaoYuTO233/HugoLaunchTool-exe/actions/runs/46899290544
 Platform: x64, MSVC v143, Release
-Portable executable SHA-256: 3488f7363693a57a397dc8e9f719520e931c3b5d5281da6d083bdb7cf9eb2d58
-Portable package SHA-256: 55c21608eecfe90458767acc976b0cac620e17d9711bfba602f969237ee44a1c
-UIAccess installation package SHA-256: 7ae8ed5b060ef648c1768519b66c04bc7f49728db8ebf3c909a7bc3c6764ed18
-UIAccess build input executable SHA-256 (unsigned; run installer first): bfa9e63bbd9b1e3f4c52b9a66c48f0dccefe04e11ee8454586264069375325b1
+Portable executable SHA-256: 11ca80b34e5a91b3422748ce3d1cedc7050b69d176ec46580a20ea684a0260ac
+Portable package SHA-256: 796c8401fd002a6e85e16b7b5190ea17ef46b26b2ddea2b0eb16f8993eab9fb2
+UIAccess easy installation package SHA-256: cacdfac63593169f27bdc92f7347c8a14aa0c5e898accea837fcda40fca586ee
+UIAccess build input executable SHA-256 (unsigned; run installer first): dcd3388ce35c238d6609a0ba153bce0c99dc5546f2a08a39fe71f0e94fe509b5
+Extract all files and double-click 双击安装.cmd. Administrator approval and first-time local certificate consent are required.
 UIAccess package contains no private signing key. Signing and certificate trust happen only on the target computer with explicit consent.
