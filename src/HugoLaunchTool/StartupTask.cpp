@@ -15,6 +15,8 @@ namespace HugoLaunchTool {
 		using Microsoft::WRL::ComPtr;
 		constexpr wchar_t kTaskNamePrefix[] = L"HugoLaunchTool-";
 		constexpr wchar_t kTrayArguments[] = L"--gui-tray";
+		constexpr wchar_t kLaunchLoginPanel[] = L"--start-login-panel";
+		constexpr wchar_t kVerifiedTrayArguments[] = L"--login-panel-tray";
 		constexpr wchar_t kUnlimited[] = L"PT0S";
 		constexpr std::wstring_view kCommandPrefix = L"--startup-task=";
 
@@ -76,7 +78,8 @@ namespace HugoLaunchTool {
 		}
 
 		struct InstalledProgram {
-			std::wstring path;
+			std::wstring panel;
+			std::wstring launcher;
 			std::wstring directory;
 			DWORD error = ERROR_FILE_NOT_FOUND;
 		};
@@ -90,7 +93,7 @@ namespace HugoLaunchTool {
 			return ERROR_SUCCESS;
 		}
 
-		DWORD CheckUiAccessManifest(const std::wstring& path) {
+		DWORD CheckManifest(const std::wstring& path, bool uiAccess) {
 			ACTCTXW source{};
 			source.cbSize = sizeof(source);
 			source.dwFlags = ACTCTX_FLAG_RESOURCE_NAME_VALID;
@@ -104,24 +107,29 @@ namespace HugoLaunchTool {
 			const DWORD error = read ? ERROR_SUCCESS : GetLastError();
 			ReleaseActCtx(context);
 			if (error) return error;
-			return level.UiAccess && level.RunLevel == ACTCTX_RUN_LEVEL_AS_INVOKER ? ERROR_SUCCESS : ERROR_INVALID_DATA;
+			return (level.UiAccess != 0) == uiAccess && level.RunLevel == ACTCTX_RUN_LEVEL_AS_INVOKER
+				? ERROR_SUCCESS : ERROR_INVALID_DATA;
 		}
 
-		InstalledProgram FindInstalledProgram(std::wstring_view existingPath = {}) {
+		InstalledProgram FindInstalledProgram(std::wstring_view existingLauncher = {}) {
 			InstalledProgram firstFailure;
 			for (const wchar_t* rootName : { L"ProgramFilesDir", L"ProgramFilesDir (x86)" }) {
 				auto root = ReadProgramFiles(rootName);
 				if (root.size() < 3 || root[1] != L':' || root[2] != L'\\') continue;
 				if (root.back() == L'\\') root.pop_back();
 				const std::wstring directory = root + L"\\HugoLaunchTool";
-				const std::wstring path = directory + L"\\HugoLaunchTool.exe";
-				if (!existingPath.empty() && !Equal(existingPath, path)) continue;
+				const std::wstring panel = directory + L"\\HugoLaunchTool.exe";
+				const std::wstring launcher = directory + L"\\HugoLaunchTool-Login.exe";
+				if (!existingLauncher.empty() && !Equal(existingLauncher, launcher)) continue;
 				DWORD error = CheckPath(root, true);
 				if (!error) error = CheckPath(directory, true);
-				if (!error) error = CheckPath(path, false);
-				if (!error) error = VerifyExecutableSignature(path);
-				if (!error) error = CheckUiAccessManifest(path);
-				if (!error) return { path, directory, ERROR_SUCCESS };
+				if (!error) error = CheckPath(panel, false);
+				if (!error) error = CheckPath(launcher, false);
+				if (!error) error = VerifyExecutableSignature(panel);
+				if (!error) error = VerifyExecutableSignature(launcher);
+				if (!error) error = CheckManifest(panel, true);
+				if (!error) error = CheckManifest(launcher, false);
+				if (!error) return { panel, launcher, directory, ERROR_SUCCESS };
 				if (error != ERROR_PATH_NOT_FOUND && error != ERROR_FILE_NOT_FOUND) firstFailure.error = error;
 			}
 			return firstFailure;
@@ -222,7 +230,7 @@ namespace HugoLaunchTool {
 			Check(exec->get_Path(path.receive()));
 			Check(exec->get_Arguments(arguments.receive()));
 			Check(exec->get_WorkingDirectory(directory.receive()));
-			if (path.view().empty() || arguments.view() != kTrayArguments) return false;
+			if (path.view().empty() || arguments.view() != kLaunchLoginPanel) return false;
 			const auto installed = FindInstalledProgram(path.view());
 			return !installed.error && Equal(directory.view(), installed.directory);
 		}
@@ -285,8 +293,8 @@ namespace HugoLaunchTool {
 			Check(actions->Create(TASK_ACTION_EXEC, action.GetAddressOf()));
 			ComPtr<IExecAction> exec;
 			Check(action.As(&exec));
-			Check(exec->put_Path(Bstr(installed.path).get()));
-			Check(exec->put_Arguments(Bstr(kTrayArguments).get()));
+			Check(exec->put_Path(Bstr(installed.launcher).get()));
+			Check(exec->put_Arguments(Bstr(kLaunchLoginPanel).get()));
 			Check(exec->put_WorkingDirectory(Bstr(installed.directory).get()));
 
 			ComPtr<ITaskSettings> settings;
@@ -338,32 +346,54 @@ namespace HugoLaunchTool {
 			return {};
 		}
 
-		DWORD RunElevatedChange(StartupChange change, HWND owner, const std::wstring& user) {
+		std::wstring CurrentExecutable() {
 			std::wstring program(32768, L'\0');
 			const DWORD length = GetModuleFileNameW(nullptr, program.data(), static_cast<DWORD>(program.size()));
-			if (!length) return GetLastError();
-			if (length >= program.size()) return ERROR_INSUFFICIENT_BUFFER;
+			if (!length) throw SchedulerError{ GetLastError() };
+			if (length >= program.size()) throw SchedulerError{ ERROR_INSUFFICIENT_BUFFER };
 			program.resize(length);
-			const Apartment apartment;
-			std::wstring arguments(kCommandPrefix);
-			arguments += ChangeName(change);
-			arguments += L":";
-			arguments += user;
+			return program;
+		}
+
+		HandoffEvent LaunchThroughShell(const std::wstring& program, const wchar_t* arguments, HWND owner) {
 			SHELLEXECUTEINFOW launch{};
 			launch.cbSize = sizeof(launch);
 			launch.fMask = SEE_MASK_NOASYNC | SEE_MASK_NOCLOSEPROCESS | SEE_MASK_FLAG_NO_UI;
 			launch.hwnd = owner;
 			launch.lpVerb = L"runas";
 			launch.lpFile = program.c_str();
-			launch.lpParameters = arguments.c_str();
+			launch.lpParameters = arguments;
 			launch.nShow = SW_HIDE;
-			if (!ShellExecuteExW(&launch)) return GetLastError();
-			const HandoffEvent process(launch.hProcess, CloseHandle);
-			if (!process) return ERROR_INVALID_HANDLE;
-			const auto wait = WaitForSingleObject(process.get(), 30000);
+			if (!ShellExecuteExW(&launch)) throw SchedulerError{ GetLastError() };
+			if (!launch.hProcess) throw SchedulerError{ ERROR_INVALID_HANDLE };
+			return { launch.hProcess, CloseHandle };
+		}
+
+		DWORD WaitForExit(HANDLE process, DWORD timeout) {
+			const auto wait = WaitForSingleObject(process, timeout);
 			if (wait != WAIT_OBJECT_0) return wait == WAIT_TIMEOUT ? ERROR_TIMEOUT : GetLastError();
 			DWORD result = ERROR_SUCCESS;
-			return GetExitCodeProcess(process.get(), &result) ? result : GetLastError();
+			return GetExitCodeProcess(process, &result) ? result : GetLastError();
+		}
+
+		DWORD RunElevatedChange(StartupChange change, HWND owner, const std::wstring& user) {
+			const Apartment apartment;
+			std::wstring arguments(kCommandPrefix);
+			arguments += ChangeName(change);
+			arguments += L":";
+			arguments += user;
+			const auto process = LaunchThroughShell(CurrentExecutable(), arguments.c_str(), owner);
+			return WaitForExit(process.get(), 30000);
+		}
+
+		DWORD LaunchLoginPanel() {
+			if (!IsProcessElevated()) return ERROR_ELEVATION_REQUIRED;
+			const auto installed = FindInstalledProgram(CurrentExecutable());
+			if (installed.error) return installed.error;
+			const Apartment apartment;
+			// Task Scheduler starts this ordinary signed executable. Windows Shell starts and validates the UIAccess panel.
+			const auto panel = LaunchThroughShell(installed.panel, kVerifiedTrayArguments, nullptr);
+			return WaitForExit(panel.get(), INFINITE);
 		}
 	}
 
@@ -394,7 +424,20 @@ namespace HugoLaunchTool {
 		}
 	}
 
-	std::optional<DWORD> RunStartupTaskCommand(std::wstring_view arguments) {
+	std::optional<DWORD> RunStartupTaskCommand(std::wstring& command) {
+		if (command == kVerifiedTrayArguments) {
+			const auto uiAccess = QueryUiAccess();
+			if (!uiAccess.enabled) return uiAccess.error ? uiAccess.error : ERROR_PRIVILEGE_NOT_HELD;
+			if (!IsProcessElevated()) return ERROR_ELEVATION_REQUIRED;
+			command = kTrayArguments;
+			return std::nullopt;
+		}
+		if (command == kLaunchLoginPanel) {
+			try { return LaunchLoginPanel(); }
+			catch (const SchedulerError& error) { return error.code; }
+			catch (const std::bad_alloc&) { return ERROR_OUTOFMEMORY; }
+		}
+		std::wstring_view arguments = command;
 		if (!arguments.starts_with(kCommandPrefix)) return std::nullopt;
 		arguments.remove_prefix(kCommandPrefix.size());
 		const auto separator = arguments.find(L':');

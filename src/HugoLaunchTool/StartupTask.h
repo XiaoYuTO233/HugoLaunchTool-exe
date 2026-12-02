@@ -14,6 +14,6 @@ namespace HugoLaunchTool {
 
 	StartupStatus QueryStartupTask();
 	std::optional<OperationError> RequestStartupChange(StartupChange change, HWND owner);
-	std::optional<DWORD> RunStartupTaskCommand(std::wstring_view arguments);
+	std::optional<DWORD> RunStartupTaskCommand(std::wstring& arguments);
 
 }

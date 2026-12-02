@@ -79,7 +79,7 @@ HugoLaunchTool.exe -h
 
 直接运行 `HugoLaunchTool.exe` 即可打开面板。上方显示当前权限、服务和监控状态。点击操作按钮后，可在下方查看结果、失败细节和 Windows 错误码。
 
-安装 UIAccess 版本后，可在面板底部为当前管理员账户创建、启用或关闭登录任务。任务按用户 SID 区分，指向 Program Files 中签名可信且声明 UIAccess 的安装版，配置为在当前账户登录时静默启动。普通版和安装版显示同一个任务的状态。修改任务需要当前账户的管理员授权。
+使用新版便捷包安装后，可在面板底部为当前管理员账户创建、启用或关闭登录任务。任务按用户 SID 区分，在当前账户登录时运行 Program Files 内的签名启动器。启动器通过 Windows Shell 打开同目录签名可信的 UIAccess 面板。面板读取实际管理员权限与 UIAccess 后进入托盘。普通版和安装版显示同一个任务的状态。修改任务需要当前账户的管理员授权。
 
 如果任务的路径、参数或其他配置过期，按钮会显示「修复登录任务」，可选择修复并启用或关闭任务。安装脚本接入与旧版 Run 项迁移将在后续阶段完成。已有旧版 Run 项仍可能打开面板。真实注销重登、重启后登录及权限验收见 [ToDo.md](../ToDo.md)。
 
@@ -133,7 +133,7 @@ HugoLaunchTool.exe -h
 
 本机证书信任属于一次性部署变更，首次安装必须明确确认；不接受时安装取消，普通版仍可使用。卸载时关闭程序并删除安装目录及两处快捷方式；如需移除本机签名证书，可在 `certlm.msc` 中按安装时显示的指纹，从「个人」及「受信任的根证书颁发机构」移除该专用证书。
 
-构建 UIAccess 安装包可运行 `build.ps1 -UIAccess`（32 位加 `-Platform Win32`）。普通版和 UIAccess 版使用独立输出目录；两者均不生成日志文件。此实现走 Windows 的签名、安装位置和清单验证流程，不接入上游运行时系统令牌获取方式。UIAccess 仍不能覆盖 Windows 登录或 UAC 安全桌面，具体希沃版本的置顶效果需要实机验证。参阅 [Windows UIAccess 说明](https://learn.microsoft.com/en-us/windows/win32/winauto/uiauto-securityoverview)。
+构建 UIAccess 安装包可运行 `build.ps1 -UIAccess`（32 位加 `-Platform Win32`）。安装包包含 UIAccess 面板和登录启动器，两个文件都由脚本在本机签名。普通版和 UIAccess 版使用独立输出目录，均不生成日志文件。此实现使用 Windows 的签名、安装位置和清单验证流程。UIAccess 仍不能覆盖 Windows 登录或 UAC 安全桌面，具体希沃版本的置顶效果需要实机验证。参阅 [Windows UIAccess 说明](https://learn.microsoft.com/en-us/windows/win32/winauto/uiauto-securityoverview)。
 
 ## 注意事项
 

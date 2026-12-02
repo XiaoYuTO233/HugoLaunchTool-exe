@@ -9,7 +9,7 @@ $extracted = Join-Path ([IO.Path]::GetTempPath()) ('Hugo 安装测试 & 空格 '
 Expand-Archive -LiteralPath $package -DestinationPath $extracted
 $install = Join-Path $extracted 'Install-UIAccess.ps1'
 $batch = Join-Path $extracted '双击安装.cmd'
-foreach ($name in @('HugoLaunchTool-UIAccess.exe', 'Install-UIAccess.ps1', '双击安装.cmd', '使用说明.txt', 'HugoLaunchTool.md', 'LICENSE', 'LICENSE-WinUtils')) {
+foreach ($name in @('HugoLaunchTool-UIAccess.exe', 'HugoLaunchTool-Login.exe', 'Install-UIAccess.ps1', '双击安装.cmd', '使用说明.txt', 'HugoLaunchTool.md', 'LICENSE', 'LICENSE-WinUtils')) {
     if (-not (Test-Path -LiteralPath (Join-Path $extracted $name))) { throw "Package is missing $name" }
 }
 if (@(Get-ChildItem -LiteralPath $extracted -File | Where-Object Extension -in @('.pfx','.p12','.key','.cer','.log')).Count) { throw 'Package contains a key, certificate or log file.' }
@@ -66,9 +66,11 @@ function Confirm-LoginTask([string]$Name, [string]$Sid, [string]$Executable) {
         (Get-TaskUserSid $trigger.UserId) -ne $Sid) {
         throw 'Login task requires the target account, interactive logon and highest privileges.'
     }
-    if ($action.Command -ne $Executable -or $action.Arguments -ne '--gui-tray' -or
-        $action.WorkingDirectory -ne (Split-Path $Executable)) {
-        throw 'Login task action does not point to the installed UIAccess executable with the tray argument.'
+    $directory = Split-Path $Executable
+    $launcher = Join-Path $directory 'HugoLaunchTool-Login.exe'
+    if ($action.Command -ne $launcher -or $action.Arguments -ne '--start-login-panel' -or
+        $action.WorkingDirectory -ne $directory -or (Get-AuthenticodeSignature $launcher).Status -ne 'Valid') {
+        throw 'Login task action does not point to the signed login launcher.'
     }
     if ($task.Settings.ExecutionTimeLimit -ne 'PT0S' -or $task.Settings.MultipleInstancesPolicy -ne 'IgnoreNew' -or
         $task.Settings.DisallowStartIfOnBatteries -ne 'false' -or $task.Settings.StopIfGoingOnBatteries -ne 'false') {
@@ -77,7 +79,11 @@ function Confirm-LoginTask([string]$Name, [string]$Sid, [string]$Executable) {
 }
 
 function Invoke-LoginTaskCommand([string]$Argument) {
-    $process = Start-Process -FilePath $portable -ArgumentList $Argument -PassThru
+    $start = New-Object System.Diagnostics.ProcessStartInfo
+    $start.FileName = $portable
+    $start.Arguments = $Argument
+    $start.UseShellExecute = $false
+    $process = [System.Diagnostics.Process]::Start($start)
     try {
         if (-not $process.WaitForExit(15000)) { $process.Kill(); throw 'Login task command timed out.' }
         return $process.ExitCode
@@ -115,8 +121,10 @@ function Test-LoginTask([string]$Executable) {
             Start-Sleep -Milliseconds 200
         } while ((Get-Date) -lt $until)
         $lastResult = (Get-ScheduledTaskInfo -TaskName $name -TaskPath '\').LastTaskResult
+        $hasAdministrator = $started.Count -eq 1 -and [SetupTokenTest]::IsElevated($started[0].Id)
+        $hasUiAccess = $started.Count -eq 1 -and [SetupTokenTest]::HasUIAccess($started[0].Id)
         $observation = if ($started.Count -eq 1) {
-            "Task Scheduler on-demand start ($Platform): admin=$([SetupTokenTest]::IsElevated($started[0].Id)), UIAccess=$([SetupTokenTest]::HasUIAccess($started[0].Id)); LastTaskResult=$lastResult"
+            "Task Scheduler on-demand start ($Platform): admin=$hasAdministrator, UIAccess=$hasUiAccess; LastTaskResult=$lastResult"
         } else {
             "Task Scheduler on-demand start ($Platform): running instances=$($started.Count); LastTaskResult=$lastResult"
         }
@@ -124,15 +132,24 @@ function Test-LoginTask([string]$Executable) {
         Write-Host $observation
         if ($env:GITHUB_ACTIONS) { Write-Host "::notice title=Login task launch probe::$observation" }
         if ($env:GITHUB_STEP_SUMMARY) { Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value "$observation (on-demand only)" }
+        if (-not ($hasAdministrator -and $hasUiAccess)) { throw 'The login task did not start a panel with both required permissions.' }
         Stop-ScheduledTask -TaskName $name -TaskPath '\' -ErrorAction SilentlyContinue
-        Get-InstalledProcess $Executable | Stop-Process -Force -ErrorAction SilentlyContinue
+        $started | Stop-Process -Force -ErrorAction SilentlyContinue
+        $started | Wait-Process -ErrorAction SilentlyContinue
 
-        if ((Invoke-LoginTaskCommand "--startup-task=remove:$sid") -ne 0 -or
-            (Get-ScheduledTask -TaskName $name -TaskPath '\' -ErrorAction SilentlyContinue)) {
-            throw 'Removing the login task failed.'
-        }
+        $removeResult = Invoke-LoginTaskCommand "--startup-task=remove:$sid"
+        if ($removeResult -ne 0) { throw "Removing the login task failed (exit code $removeResult)." }
+        $until = (Get-Date).AddSeconds(5)
+        do {
+            $remaining = Get-ScheduledTask -TaskName $name -TaskPath '\' -ErrorAction SilentlyContinue
+            if (-not $remaining) { break }
+            Start-Sleep -Milliseconds 100
+        } while ((Get-Date) -lt $until)
+        if ($remaining) { throw 'The login task is still present after removal.' }
         Write-Host 'PASS: login task registration, validation, disable/re-enable, repair, SID check and removal.'
     } finally {
+        Stop-ScheduledTask -TaskName $name -TaskPath '\' -ErrorAction SilentlyContinue
+        Get-InstalledProcess $Executable | Stop-Process -Force -ErrorAction SilentlyContinue
         Unregister-ScheduledTask -TaskName $name -TaskPath '\' -Confirm:$false -ErrorAction SilentlyContinue
     }
 }
