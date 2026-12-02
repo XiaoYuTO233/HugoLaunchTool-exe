@@ -18,4 +18,4 @@ UIAccess 安装包通过 `build.ps1 -UIAccess` 生成，随包提供安装脚本
 
 在安装了 Visual Studio 2022 或 Visual Studio Build Tools 2022、MSVC v143 与 Windows SDK 的 Windows 上，运行 `build.ps1` 构建 x64 版本。构建 32 位版本时加上 `-Platform Win32`。
 
-当前源码构建的程序可用 `HugoLaunchTool.exe --gui-tray` 手动静默启动到托盘。安装包说明、命令行参数和锁屏交互见 [完整使用说明](docs/HugoLaunchTool.md)。开发进度和管理员登录自启动计划见 [ToDo.md](ToDo.md)。
+候选版可用 `HugoLaunchTool.exe --gui-tray` 手动静默启动到托盘。使用同一管理员账户授权候选 UIAccess 便捷安装时，也可以自动配置该账户登录后的静默启动。 [完整使用说明](docs/HugoLaunchTool.md) · [开发进度与验收](ToDo.md)

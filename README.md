@@ -24,4 +24,4 @@ On Windows with Visual Studio Build Tools installed, run `build.ps1` from this d
 
 See [`docs/HugoLaunchTool.md`](docs/HugoLaunchTool.md) for details.
 
-The current source supports manual tray startup with `HugoLaunchTool.exe --gui-tray`. See [`ToDo.md`](ToDo.md) for development status and login startup plans.
+The candidate source supports manual tray startup with `HugoLaunchTool.exe --gui-tray`. The candidate UIAccess installer can configure silent login startup for the same administrator account used to approve setup. [Current status and acceptance checklist](ToDo.md)
