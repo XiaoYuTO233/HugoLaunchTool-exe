@@ -2,7 +2,7 @@
 
 交接日期：2026-12-02。代码基线：`d504b535e79aeec517e47b1ee23a9cb2bad2c56c`。
 
-本文记录管理员登录自启动与静默托盘的交接要求。源码已支持手动用 `--gui-tray` 静默启动、同用户会话 GUI 单实例和权限交接。管理员登录任务及迁移仍待完成，真实登录触发与交接需一起验收。现有发布包以其随附说明为准。
+本文记录管理员登录自启动与静默托盘的交接要求。源码已支持手动用 `--gui-tray` 静默启动、同用户会话 GUI 单实例、权限交接和从面板管理登录计划任务。安装脚本接入、旧 Run 项迁移和真实登录验收待完成。现有发布包以其随附说明为准。
 
 ## 当前已经具备的功能
 
@@ -11,7 +11,7 @@
 - 面板显示实际 UIAccess 状态；普通版可切换到已安装、签名可信的版本，并验证新进程的真实 UIAccess 标志后交接。持续监控的 UIAccess 重启交接已实现。
 - 自动检测标题精确等于“希沃管家”的可见、未最小化、未被 DWM 隐藏且覆盖所在显示器的窗口。锁屏期间显示悬浮球，点击展开，最小化回到球，关闭按钮退出；锁屏消失后恢复此前的普通窗口或托盘状态。
 - 不生成应用日志文件，工作状态显示在窗口或控制台中。
-- 当前“开机自启动”实际使用 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` 下的 `HugoLaunchTool` 值，命令为 `"当前 EXE 路径" --gui`。它在当前用户登录后打开面板，不自动开启持续监控；路径取决于启用自启动时正在运行的 EXE。
+- 旧版“开机自启动”使用 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` 下的 `HugoLaunchTool` 值，命令为 `"当前 EXE 路径" --gui`。迁移前，系统仍会按该条目在登录时打开面板。
 - UIAccess 安装版的清单仍为 `asInvoker`。安装时的管理员授权不会让以后的每次启动自动具有管理员权限，执行进程或服务操作时仍可能触发 UAC。
 
 现有 x64、Win32 自动化验证记录：[Windows 构建与安装测试](https://github.com/XiaoYuTO233/HugoLaunchTool-exe/actions/runs/46899290544)。该记录验证了既有功能，未验证本文的待开发功能，也不代表真实希沃上的顶置和结束进程已通过实机测试。
@@ -83,7 +83,8 @@
 | --- | --- |
 | [Install-UIAccess.ps1](Install-UIAccess.ps1) | 便捷安装、提权、证书和签名、受保护安装、快捷方式；增加任务配置与迁移 |
 | [双击安装.cmd](setup/双击安装.cmd) | 面向用户的一键安装入口和失败提示 |
-| [LaunchOperations.cpp](src/HugoLaunchTool/LaunchOperations.cpp) | `StartupCommand`、自启动查询/写入、管理员重启和操作互斥 |
+| [StartupTask.cpp](src/HugoLaunchTool/StartupTask.cpp) | 按 SID 查询和修改登录任务，核验启动目标与配置 |
+| [LaunchOperations.cpp](src/HugoLaunchTool/LaunchOperations.cpp) | 命令行管理员重启和操作互斥 |
 | [LaunchPanel.cpp](src/HugoLaunchTool/LaunchPanel.cpp) | `ParsePanelCommand`、初始显示、托盘、锁屏恢复、自启按钮、提权交接 |
 | [HugoLaunchTool.cpp](src/HugoLaunchTool/HugoLaunchTool.cpp) | 程序入口、参数分派和重启交接 |
 | [UiAccessLaunch.cpp](src/HugoLaunchTool/UiAccessLaunch.cpp) | 实际 UIAccess 查询、签名验证和旧进程退出等待 |

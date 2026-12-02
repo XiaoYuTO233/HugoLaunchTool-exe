@@ -376,6 +376,48 @@ namespace {
 		PostMessageW(original, WM_CLOSE, 0, 0);
 		app.Exited();
 	}
+
+	void WaitForLoginTaskButton(const App& app, const wchar_t* label) {
+		const HWND button = GetDlgItem(app.panel, IDC_LAUNCH_STARTUP);
+		try {
+			Wait([&] { return IsWindowEnabled(button) && Text(button) == label; }, "login task button reflects the actual task state");
+		}
+		catch (...) {
+			std::wcerr << L"Expected button: " << label << L", actual: " << Text(button)
+				<< L", details: " << Text(GetDlgItem(app.panel, IDC_LAUNCH_DETAILS)) << L'\n';
+			throw;
+		}
+	}
+
+	void LoginTaskSession(const wchar_t* portable, const wchar_t* installed) {
+		{
+			App app(portable);
+			WaitForLoginTaskButton(app, L"创建登录任务");
+			Send(GetDlgItem(app.panel, IDC_LAUNCH_STARTUP), BM_CLICK);
+			WaitForLoginTaskButton(app, L"关闭登录任务");
+			PostMessageW(app.panel, WM_CLOSE, 0, 0);
+			app.Exited();
+		}
+		App app(installed);
+		WaitForLoginTaskButton(app, L"关闭登录任务");
+		Send(GetDlgItem(app.panel, IDC_LAUNCH_STARTUP), BM_CLICK);
+		WaitForLoginTaskButton(app, L"启用登录任务");
+		Send(GetDlgItem(app.panel, IDC_LAUNCH_STARTUP), BM_CLICK);
+		WaitForLoginTaskButton(app, L"关闭登录任务");
+		PostMessageW(app.panel, WM_CLOSE, 0, 0);
+		app.Exited();
+	}
+
+	void RepairLoginTask(const wchar_t* executable) {
+		App app(executable);
+		WaitForLoginTaskButton(app, L"修复登录任务");
+		PostMessageW(GetDlgItem(app.panel, IDC_LAUNCH_STARTUP), BM_CLICK, 0, 0);
+		Wait([&] { return Visible(OwnedDialog(app.panel)); }, "repair or disable choice opens");
+		Send(OwnedDialog(app.panel), WM_COMMAND, MAKEWPARAM(IDYES, BN_CLICKED));
+		WaitForLoginTaskButton(app, L"关闭登录任务");
+		PostMessageW(app.panel, WM_CLOSE, 0, 0);
+		app.Exited();
+	}
 	void ExistingLockSession(const wchar_t* executable) {
 		Lock lock; lock.Show();
 		App app(executable);
@@ -453,6 +495,16 @@ int wmain(int argc, wchar_t** argv) {
 	requireUiAccess = argc == 3 && std::wstring(argv[2]) == L"--require-uiaccess";
 	try {
 		SettingsGuard settings;
+		if (argc == 4 && std::wstring(argv[2]) == L"--login-task") {
+			LoginTaskSession(argv[1], argv[3]);
+			std::cout << "PASS: " << checks << " login task panel checks\n";
+			return 0;
+		}
+		if (argc == 3 && std::wstring(argv[2]) == L"--repair-login-task") {
+			RepairLoginTask(argv[1]);
+			std::cout << "PASS: " << checks << " login task repair checks\n";
+			return 0;
+		}
 		if (argc == 4 && std::wstring(argv[2]) == L"--handoff") {
 			HandoffSession(argv[1], argv[3]);
 			SilentTakeoverSession(argv[1], argv[3]);

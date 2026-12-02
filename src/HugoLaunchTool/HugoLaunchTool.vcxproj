@@ -82,7 +82,7 @@
       <AdditionalOptions>/utf-8 %(AdditionalOptions)</AdditionalOptions>
     </ClCompile>
     <Link>
-      <AdditionalDependencies>Advapi32.lib;Wintrust.lib;Dwmapi.lib;Gdi32.lib;Ole32.lib;Shell32.lib;User32.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalDependencies>Advapi32.lib;Wintrust.lib;Dwmapi.lib;Gdi32.lib;Ole32.lib;OleAut32.lib;Shell32.lib;Taskschd.lib;User32.lib;%(AdditionalDependencies)</AdditionalDependencies>
     </Link>
   </ItemDefinitionGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'">
@@ -147,6 +147,7 @@
     <ClCompile Include="LaunchOperations.cpp" />
     <ClCompile Include="LaunchPanel.cpp" />
     <ClCompile Include="PanelInstance.cpp" />
+    <ClCompile Include="StartupTask.cpp" />
     <ClCompile Include="LockWindowDetector.cpp" />
     <ClCompile Include="FloatingBall.cpp" />
     <ClCompile Include="UiAccessLaunch.cpp" />
@@ -162,6 +163,7 @@
     <ClInclude Include="LaunchOperations.h" />
     <ClInclude Include="LaunchPanel.h" />
     <ClInclude Include="PanelInstance.h" />
+    <ClInclude Include="StartupTask.h" />
     <ClInclude Include="LockWindowDetector.h" />
     <ClInclude Include="DpiContext.h" />
     <ClInclude Include="UiAccessLaunch.h" />

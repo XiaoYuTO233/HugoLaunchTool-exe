@@ -3,6 +3,7 @@
 
 #include "LaunchPanel.h"
 #include "PanelInstance.h"
+#include "StartupTask.h"
 #include "LaunchMessages.h"
 #include "LockWindowDetector.h"
 #include "DpiContext.h"
@@ -93,13 +94,14 @@ namespace HugoLaunchTool {
 			return { L"操作失败", WinUtils::ConvertString<std::wstring>(error.what()), true };
 		}
 
-		enum class UpdateKind { MonitorReport, ActionComplete, ServiceStatus, WindowDiagnostics, LockObservation };
+		enum class UpdateKind { MonitorReport, ActionComplete, ServiceStatus, WindowDiagnostics, LockObservation, StartupTask };
 
 		struct WorkerUpdate {
 			UpdateKind kind;
 			OperationMessage message;
 			std::optional<ServiceStatusResult> status;
 			std::optional<LockWindowObservation> lockObservation{};
+			std::optional<StartupStatus> startupStatus{};
 		};
 
 		class Panel {
@@ -199,7 +201,7 @@ namespace HugoLaunchTool {
 					ConfirmClose();
 					return TRUE;
 				case WM_ACTIVATE:
-					if (LOWORD(wParam) != WA_INACTIVE && !closing_) ShowStartupButton(QueryStartupRegistration());
+					if (LOWORD(wParam) != WA_INACTIVE && !closing_) RefreshStartupTask();
 					return FALSE;
 				case WM_DESTROY:
 					instance_.Unpublish(window_);
@@ -306,7 +308,7 @@ namespace HugoLaunchTool {
 				}
 				elevated_ = WinUtils::IsCurrentProcessAdmin();
 				SetDlgItemTextW(window_, IDC_LAUNCH_UIACCESS, UiAccessStatus().c_str());
-				ShowStartupButton(QueryStartupRegistration());
+				RefreshStartupTask();
 				RefreshControls();
 				SetTimer(window_, kServiceTimer, kServiceRefreshMs, nullptr);
 				RefreshServiceStatus();
@@ -532,7 +534,7 @@ namespace HugoLaunchTool {
 			}
 
 			DWORD_PTR AcceptHandoff(DWORD pid, LPARAM requestedAction) {
-				if (closing_ || choosingAction_ || initialActionPending_ || requestedAction < 0 ||
+				if (closing_ || choosingAction_ || initialActionPending_ || changingStartup_ || requestedAction < 0 ||
 					requestedAction > static_cast<LPARAM>(PanelAction::Start)) return 0;
 				const auto action = static_cast<PanelAction>(requestedAction);
 				const bool silent = action == PanelAction::None;
@@ -849,6 +851,15 @@ namespace HugoLaunchTool {
 						lockWorker_.join();
 						if (update.lockObservation) ApplyLockObservation(*update.lockObservation);
 						break;
+					case UpdateKind::StartupTask:
+						startupWorker_.join();
+						changingStartup_ = false;
+						startupStatus_ = update.startupStatus.value_or(StartupStatus{
+							StartupState::Missing, OperationError{ OperationStage::ReadStartupRegistration, ERROR_UNHANDLED_EXCEPTION } });
+						ShowStartupButton();
+						AppendActivity(update.message);
+						RefreshControls();
+						break;
 					}
 				}
 				TryClose();
@@ -893,7 +904,7 @@ namespace HugoLaunchTool {
 					const bool canRun = active_ == PanelAction::None || (monitoring && button.action != PanelAction::Kill);
 					EnableWindow(GetDlgItem(window_, button.id), canSelect && canRun);
 				}
-				EnableWindow(GetDlgItem(window_, IDC_LAUNCH_STARTUP), !closing_);
+				EnableWindow(GetDlgItem(window_, IDC_LAUNCH_STARTUP), !closing_ && !startupWorker_.joinable());
 				EnableWindow(GetDlgItem(window_, IDC_LAUNCH_DIAGNOSE_WINDOWS), !closing_ && !diagnosticWorker_.joinable());
 				EnableWindow(GetDlgItem(window_, IDC_LAUNCH_AUTO_BALL), !closing_);
 				EnableWindow(GetDlgItem(window_, IDC_LAUNCH_REQUEST_UIACCESS), canSelect &&
@@ -918,37 +929,76 @@ namespace HugoLaunchTool {
 				SendMessageW(details, EM_SCROLLCARET, 0, 0);
 			}
 
-			void ShowStartupButton(const StartupStatus& status) const {
-				const wchar_t* label = L"开启开机自启动";
-				if (status.error) label = L"检查开机自启动";
-				else if (status.state == StartupState::Enabled) label = L"关闭开机自启动";
-				else if (status.state == StartupState::DifferentPath) label = L"更新开机自启路径";
+			void ShowStartupButton() const {
+				const wchar_t* label = L"创建登录任务";
+				if (startupStatus_.error) label = L"检查登录任务";
+				else if (startupStatus_.state == StartupState::Disabled) label = L"启用登录任务";
+				else if (startupStatus_.state == StartupState::Enabled) label = L"关闭登录任务";
+				else if (startupStatus_.state == StartupState::Outdated) label = L"修复登录任务";
 				SetDlgItemTextW(window_, IDC_LAUNCH_STARTUP, label);
 			}
 
+			void RefreshStartupTask(std::optional<StartupChange> change = std::nullopt, bool report = false) {
+				if (closing_ || startupWorker_.joinable()) return;
+				try {
+					changingStartup_ = change.has_value();
+					startupWorker_ = std::jthread([this, change, report, previous = startupStatus_.state] {
+						try {
+							auto status = QueryStartupTask();
+							OperationMessage message;
+							if (status.error && (change || report)) {
+								message = { L"无法读取登录任务", FormatOperationError(*status.error), true };
+							}
+							else if (change && status.state != previous) {
+								message = { L"登录任务状态已变化", L"请查看按钮上的最新状态后再试。", true };
+							}
+							else if (change) {
+								const auto error = RequestStartupChange(*change, window_);
+								status = QueryStartupTask();
+								if (error || status.error) {
+									message = { L"无法确认登录任务设置", FormatOperationError(error ? *error : *status.error), true };
+								}
+								else if (*change == StartupChange::Enable ? status.state == StartupState::Enabled
+									: (status.state == StartupState::Disabled || status.state == StartupState::Missing)) {
+									message = *change == StartupChange::Enable
+										? OperationMessage{ L"登录任务已开启", L"当前账户登录后将启动安装版并静默进入托盘。", false }
+										: OperationMessage{ L"登录任务已关闭", {}, false };
+								}
+								else message = { L"登录任务设置未生效", L"请检查当前配置后重试。", true };
+							}
+							Publish({ UpdateKind::StartupTask, std::move(message), std::nullopt, std::nullopt, status });
+						}
+						catch (const std::exception& error) {
+							Publish({ UpdateKind::StartupTask, ExceptionMessage(error), std::nullopt });
+						}
+					});
+				}
+				catch (const std::exception& error) {
+					changingStartup_ = false;
+					startupStatus_.error = OperationError{ OperationStage::ReadStartupRegistration, ERROR_NOT_ENOUGH_MEMORY };
+					ShowStartupButton();
+					AppendActivity(ExceptionMessage(error));
+				}
+				RefreshControls();
+			}
+
 			void ToggleStartupRegistration() {
-				if (closing_ || choosingAction_) return;
-				const auto before = QueryStartupRegistration();
-				ShowStartupButton(before);
-				if (before.error) {
-					AppendActivity({ L"无法读取开机自启动", FormatOperationError(*before.error), true });
+				if (closing_ || choosingAction_ || startupWorker_.joinable()) return;
+				if (startupStatus_.error) {
+					RefreshStartupTask(std::nullopt, true);
 					return;
 				}
-				const bool enable = before.state != StartupState::Enabled;
-				const auto error = SetStartupRegistration(enable);
-				const auto after = QueryStartupRegistration();
-				ShowStartupButton(after);
-				if (error || after.error) {
-					AppendActivity({ L"无法确认开机自启动设置", FormatOperationError(error ? *error : *after.error), true });
-					return;
+				auto change = startupStatus_.state == StartupState::Enabled ? StartupChange::Disable : StartupChange::Enable;
+				if (startupStatus_.state == StartupState::Outdated) {
+					choosingAction_ = true;
+					const int choice = MessageBoxW(window_,
+						L"登录任务配置已过期。选择「是」修复并启用，选择「否」关闭任务。",
+						L"HugoLaunchTool", MB_YESNOCANCEL | MB_ICONQUESTION | MB_DEFBUTTON3);
+					choosingAction_ = false;
+					if (choice != IDYES && choice != IDNO) return;
+					if (choice == IDNO) change = StartupChange::Disable;
 				}
-				if (after.state != (enable ? StartupState::Enabled : StartupState::Disabled)) {
-					AppendActivity({ L"开机自启动设置已变化", L"请确认当前设置后重试。", true });
-					return;
-				}
-				AppendActivity(enable
-					? OperationMessage{ L"已设置开机自启动", L"当前 Windows 用户登录后会打开 HugoLaunchTool 面板。", false }
-					: OperationMessage{ L"已关闭开机自启动", {}, false });
+				RefreshStartupTask(change);
 			}
 
 			void EnableUiAccess() {
@@ -1010,14 +1060,16 @@ namespace HugoLaunchTool {
 				queued_ = PanelAction::None;
 				if (active_ == PanelAction::Monitor) StopMonitor();
 				else RefreshControls();
-				if (actionWorker_.joinable() || statusWorker_.joinable() || diagnosticWorker_.joinable() || lockWorker_.joinable()) {
+				if (actionWorker_.joinable() || statusWorker_.joinable() || diagnosticWorker_.joinable() || lockWorker_.joinable() ||
+					startupWorker_.joinable()) {
 					SetDlgItemTextW(window_, IDC_LAUNCH_SUMMARY, L"正在等待当前操作完成后退出…");
 				}
 				TryClose();
 			}
 
 			void TryClose() const {
-				if (closing_ && !actionWorker_.joinable() && !statusWorker_.joinable() && !diagnosticWorker_.joinable() && !lockWorker_.joinable()) DestroyWindow(window_);
+				if (closing_ && !actionWorker_.joinable() && !statusWorker_.joinable() && !diagnosticWorker_.joinable() &&
+					!lockWorker_.joinable() && !startupWorker_.joinable()) DestroyWindow(window_);
 			}
 
 			PanelInstance& instance_;
@@ -1040,6 +1092,7 @@ namespace HugoLaunchTool {
 			bool monitorFailed_ = false;
 			bool choosingAction_ = false;
 			bool discardPendingStatus_ = false;
+			bool changingStartup_ = false;
 			PanelAction active_ = PanelAction::None;
 			PanelAction queued_ = PanelAction::None;
 			std::wstring history_;
@@ -1050,6 +1103,8 @@ namespace HugoLaunchTool {
 			std::jthread statusWorker_;
 			std::jthread diagnosticWorker_;
 			std::jthread lockWorker_;
+			std::jthread startupWorker_;
+			StartupStatus startupStatus_;
 			FloatingBall ball_;
 			LockPresentation lockPresentation_ = LockPresentation::Normal;
 			std::optional<LockWindowTarget> lockTarget_;

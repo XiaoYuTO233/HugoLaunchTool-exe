@@ -156,6 +156,10 @@ namespace HugoLaunchTool {
 		return std::wstring(directory) + L"\\HugoLaunchTool\\HugoLaunchTool.exe";
 	}
 
+	DWORD VerifyExecutableSignature(const std::wstring& path) {
+		return static_cast<DWORD>(VerifyTrustedSignature(path));
+	}
+
 	UiAccessLaunchResult RequestInstalledUiAccess(HWND owner, const std::wstring& panelArgument) {
 		const auto current = QueryUiAccess();
 		if (current.error) return { UiAccessLaunchStatus::Failed, current.error, L"无法读取当前 UIAccess 状态。" };
@@ -166,9 +170,9 @@ namespace HugoLaunchTool {
 			return { UiAccessLaunchStatus::Failed, ERROR_FILE_NOT_FOUND,
 				L"尚未安装签名的 UIAccess 版本。请先解压 UIAccess 安装包，并运行 Install-UIAccess.ps1 完成本机签名和安装。" };
 		}
-		const auto signature = VerifyTrustedSignature(executable);
+		const auto signature = VerifyExecutableSignature(executable);
 		if (signature != ERROR_SUCCESS) {
-			return { UiAccessLaunchStatus::Failed, static_cast<DWORD>(signature), L"UIAccess 程序的签名不受此电脑信任，请重新运行安装脚本。" };
+			return { UiAccessLaunchStatus::Failed, signature, L"UIAccess 程序的签名不受此电脑信任，请重新运行安装脚本。" };
 		}
 		auto handoff = LaunchSuccessor(owner, executable, panelArgument, true);
 		if (handoff.error) {

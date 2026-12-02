@@ -26,6 +26,7 @@
 #include "LaunchOperations.h"
 #include "LaunchPanel.h"
 #include "LockWindowDetector.h"
+#include "StartupTask.h"
 #include "UiAccessLaunch.h"
 
 #include <cstdio>
@@ -105,6 +106,7 @@ int WINAPI wWinMain(_In_ HINSTANCE hInstance,
 	_In_ int nShowCmd)
 {
 	wstring cmdLine = lpCmdLine ? lpCmdLine : L"";
+	if (const auto status = RunStartupTaskCommand(cmdLine)) return static_cast<int>(*status);
 	PanelHandoff panelHandoff;
 	if (const auto error = ParsePanelHandoff(cmdLine, panelHandoff)) return static_cast<int>(error);
 	if (const auto error = PrepareUiAccessHandoff(cmdLine)) {

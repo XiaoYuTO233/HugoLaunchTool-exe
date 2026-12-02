@@ -22,11 +22,13 @@ public static class SetupTokenTest {
     [DllImport("advapi32", SetLastError=true)] static extern bool OpenProcessToken(IntPtr process, uint access, out IntPtr token);
     [DllImport("advapi32", SetLastError=true)] static extern bool GetTokenInformation(IntPtr token, int kind, out uint value, uint size, out uint returned);
     [DllImport("kernel32")] static extern bool CloseHandle(IntPtr handle);
-    public static bool HasUIAccess(int id) {
+    public static bool HasUIAccess(int id) { return HasTokenFlag(id, 26); }
+    public static bool IsElevated(int id) { return HasTokenFlag(id, 20); }
+    static bool HasTokenFlag(int id, int kind) {
         IntPtr process = OpenProcess(0x1000, false, id), token = IntPtr.Zero;
         try {
             uint value, returned;
-            return process != IntPtr.Zero && OpenProcessToken(process, 8, out token) && GetTokenInformation(token, 26, out value, 4, out returned) && value != 0;
+            return process != IntPtr.Zero && OpenProcessToken(process, 8, out token) && GetTokenInformation(token, kind, out value, 4, out returned) && value != 0;
         } finally { if (token != IntPtr.Zero) CloseHandle(token); if (process != IntPtr.Zero) CloseHandle(process); }
     }
 }
@@ -46,6 +48,93 @@ function Invoke-SetupBatch([string]$Path) {
 
 function Get-InstalledProcess([string]$Path) {
     return @(Get-Process -Name HugoLaunchTool -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $Path })
+}
+
+function Get-TaskUserSid([string]$Account) {
+    if ($Account -like 'S-1-*') { return $Account }
+    return (New-Object Security.Principal.NTAccount($Account)).Translate([Security.Principal.SecurityIdentifier]).Value
+}
+
+function Confirm-LoginTask([string]$Name, [string]$Sid, [string]$Executable) {
+    $xml = [xml](Export-ScheduledTask -TaskName $Name -TaskPath '\')
+    $task = $xml.Task
+    $principal = $task.Principals.Principal
+    $trigger = $task.Triggers.LogonTrigger
+    $action = $task.Actions.Exec
+    if ((Get-TaskUserSid $principal.UserId) -ne $Sid -or
+        $principal.LogonType -ne 'InteractiveToken' -or $principal.RunLevel -ne 'HighestAvailable' -or
+        (Get-TaskUserSid $trigger.UserId) -ne $Sid) {
+        throw 'Login task requires the target account, interactive logon and highest privileges.'
+    }
+    if ($action.Command -ne $Executable -or $action.Arguments -ne '--gui-tray' -or
+        $action.WorkingDirectory -ne (Split-Path $Executable)) {
+        throw 'Login task action does not point to the installed UIAccess executable with the tray argument.'
+    }
+    if ($task.Settings.ExecutionTimeLimit -ne 'PT0S' -or $task.Settings.MultipleInstancesPolicy -ne 'IgnoreNew' -or
+        $task.Settings.DisallowStartIfOnBatteries -ne 'false' -or $task.Settings.StopIfGoingOnBatteries -ne 'false') {
+        throw 'Login task settings do not permit long-running use on battery.'
+    }
+}
+
+function Invoke-LoginTaskCommand([string]$Argument) {
+    $process = Start-Process -FilePath $portable -ArgumentList $Argument -PassThru
+    try {
+        if (-not $process.WaitForExit(15000)) { $process.Kill(); throw 'Login task command timed out.' }
+        return $process.ExitCode
+    } finally { $process.Dispose() }
+}
+
+function Test-LoginTask([string]$Executable) {
+    $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+    $name = "HugoLaunchTool-$sid"
+    if (Get-ScheduledTask -TaskName $name -TaskPath '\' -ErrorAction SilentlyContinue) {
+        throw 'Login task test requires a disposable account without an existing HugoLaunchTool task.'
+    }
+    try {
+        & $tests $portable --login-task $Executable
+        if ($LASTEXITCODE -ne 0) { throw 'Portable and installed panel task controls failed.' }
+        Confirm-LoginTask $name $sid $Executable
+        if ((Invoke-LoginTaskCommand '--startup-task=disable:S-1-0-0') -ne 1307 -or
+            (Get-ScheduledTask -TaskName $name -TaskPath '\').State -eq 'Disabled') {
+            throw 'The login task helper accepted a request for another user.'
+        }
+
+        $changedAction = New-ScheduledTaskAction -Execute $Executable -Argument '--gui' -WorkingDirectory (Split-Path $Executable)
+        Set-ScheduledTask -TaskName $name -TaskPath '\' -Action $changedAction | Out-Null
+        & $tests $portable --repair-login-task
+        if ($LASTEXITCODE -ne 0) { throw 'Repairing a changed task action failed.' }
+        Confirm-LoginTask $name $sid $Executable
+
+        $startError = $null
+        try { Start-ScheduledTask -TaskName $name -TaskPath '\' }
+        catch { $startError = $_.Exception.Message }
+        $until = (Get-Date).AddSeconds(10)
+        do {
+            $started = @(Get-InstalledProcess $Executable)
+            if ($started.Count) { break }
+            Start-Sleep -Milliseconds 200
+        } while ((Get-Date) -lt $until)
+        $lastResult = (Get-ScheduledTaskInfo -TaskName $name -TaskPath '\').LastTaskResult
+        $observation = if ($started.Count -eq 1) {
+            "Task Scheduler on-demand start ($Platform): admin=$([SetupTokenTest]::IsElevated($started[0].Id)), UIAccess=$([SetupTokenTest]::HasUIAccess($started[0].Id)); LastTaskResult=$lastResult"
+        } else {
+            "Task Scheduler on-demand start ($Platform): running instances=$($started.Count); LastTaskResult=$lastResult"
+        }
+        if ($startError) { $observation += "; request error=$startError" }
+        Write-Host $observation
+        if ($env:GITHUB_ACTIONS) { Write-Host "::notice title=Login task launch probe::$observation" }
+        if ($env:GITHUB_STEP_SUMMARY) { Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value "$observation (on-demand only)" }
+        Stop-ScheduledTask -TaskName $name -TaskPath '\' -ErrorAction SilentlyContinue
+        Get-InstalledProcess $Executable | Stop-Process -Force -ErrorAction SilentlyContinue
+
+        if ((Invoke-LoginTaskCommand "--startup-task=remove:$sid") -ne 0 -or
+            (Get-ScheduledTask -TaskName $name -TaskPath '\' -ErrorAction SilentlyContinue)) {
+            throw 'Removing the login task failed.'
+        }
+        Write-Host 'PASS: login task registration, validation, disable/re-enable, repair, SID check and removal.'
+    } finally {
+        Unregister-ScheduledTask -TaskName $name -TaskPath '\' -Confirm:$false -ErrorAction SilentlyContinue
+    }
 }
 
 # This test changes certificate trust only on an explicitly selected disposable Windows test machine.
@@ -72,6 +161,7 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Windows did not grant UIAccess when launched from the desktop shortcut, or signed GUI tests failed.' }
     & $tests $portable --handoff $result.ExecutablePath
     if ($LASTEXITCODE -ne 0) { throw 'UIAccess restart handoff failed.' }
+    Test-LoginTask $result.ExecutablePath
     if ((Invoke-SetupBatch $batch) -ne 0) { throw 'Double-click entry script failed.' }
     $started = @()
     $deadline = (Get-Date).AddSeconds(15)

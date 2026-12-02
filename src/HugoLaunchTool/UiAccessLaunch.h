@@ -10,6 +10,7 @@ namespace HugoLaunchTool {
 	bool IsProcessElevated(HANDLE process = GetCurrentProcess());
 	std::wstring ProcessUserSid(HANDLE process = GetCurrentProcess());
 	std::wstring InstalledUiAccessPath();
+	DWORD VerifyExecutableSignature(const std::wstring& path);
 
 	struct PanelHandoff {
 		DWORD previousPid = 0;
