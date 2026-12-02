@@ -18,6 +18,8 @@ Build provenance and SHA-256 checksums are recorded in [`prebuilt/windows-x64/BU
 
 Windows candidates for on-device acceptance are available in the **Artifacts** section of the successful Windows workflow run for the candidate branch. Download `HugoLaunchTool-candidate-x64` or `HugoLaunchTool-candidate-Win32`. Each contains the standalone EXE, standard ZIP, UIAccess installation ZIP, source commit, and SHA-256 checksums. [Windows workflow runs](https://github.com/XiaoYuTO233/HugoLaunchTool-exe/actions/workflows/windows.yml) · [Verification instructions](docs/HugoLaunchTool.md#候选构件)
 
+The checked-in acceptance bundles preserve the Windows binaries built and tested from `7018d15`. [Verified candidate bundles](prebuilt/candidates/7018d15/)
+
 ## Build
 
 On Windows with Visual Studio Build Tools installed, run `build.ps1` from this directory. The prebuilt files are in `prebuilt/windows-x64/`.
