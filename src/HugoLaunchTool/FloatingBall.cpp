@@ -18,7 +18,7 @@ namespace HugoLaunchTool {
 			klass.hCursor = LoadCursorW(nullptr, IDC_HAND);
 			klass.lpszClassName = kFloatingBallClass;
 			if (!RegisterClassW(&klass) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS) return false;
-			window_ = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE,
+			window_ = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
 				kFloatingBallClass, L"HugoLaunchTool 悬浮球", WS_POPUP,
 				monitor.left, monitor.top, 48, 48, nullptr, nullptr, klass.hInstance, this);
 			if (!window_) return false;
@@ -90,21 +90,23 @@ namespace HugoLaunchTool {
 	}
 	LRESULT FloatingBall::HandleMessage(UINT message, WPARAM wParam, LPARAM lParam) {
 		switch (message) {
-		case WM_MOUSEACTIVATE: return MA_NOACTIVATE;
+		case WM_MOUSEACTIVATE: return MA_ACTIVATE;
 		case WM_ERASEBKGND: return 1;
 		case WM_PAINT: Paint(); return 0;
 		case WM_LBUTTONDOWN:
 			pressed_ = true; dragged_ = false;
-			GetCursorPos(&downCursor_);
+			downCursor_ = { GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam) };
+			ClientToScreen(window_, &downCursor_);
 			downWindow_ = Position();
+			SetForegroundWindow(window_);
 			SetCapture(window_);
 			return 0;
 		case WM_MOUSEMOVE:
 			if (pressed_) {
-				POINT cursor{};
-				GetCursorPos(&cursor);
+				POINT cursor{ GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam) };
+				ClientToScreen(window_, &cursor);
 				const int dx = cursor.x - downCursor_.x, dy = cursor.y - downCursor_.y;
-				if (abs(dx) >= GetSystemMetrics(SM_CXDRAG) || abs(dy) >= GetSystemMetrics(SM_CYDRAG)) dragged_ = true;
+				if (std::abs(dx) >= GetSystemMetrics(SM_CXDRAG) || std::abs(dy) >= GetSystemMetrics(SM_CYDRAG)) dragged_ = true;
 				if (dragged_) ClampPosition(downWindow_.x + dx, downWindow_.y + dy);
 			}
 			return 0;

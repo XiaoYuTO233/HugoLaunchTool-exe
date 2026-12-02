@@ -132,20 +132,12 @@ namespace {
 			Check((GetWindowLongPtrW(panel, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0, "expanded lock panel is topmost");
 		}
 		void DragBall() {
-			struct CursorGuard {
-				POINT saved{};
-				CursorGuard() { GetCursorPos(&saved); }
-				~CursorGuard() { SetCursorPos(saved.x, saved.y); }
-			} cursor;
 			RECT before{};
 			const HWND ball = Ball();
 			GetWindowRect(ball, &before);
-			const int x = (before.left + before.right) / 2, y = (before.top + before.bottom) / 2;
-			Check(SetCursorPos(x, y) != FALSE, "position cursor for drag test");
 			Send(ball, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(20, 20));
-			Check(SetCursorPos(x - 64, y - 24) != FALSE, "move cursor while dragging");
 			Send(ball, WM_MOUSEMOVE, MK_LBUTTON, MAKELPARAM(-44, -4));
-			Send(ball, WM_LBUTTONUP, 0, MAKELPARAM(-44, -4));
+			Send(ball, WM_LBUTTONUP, 0, MAKELPARAM(20, 20));
 			RECT after{};
 			GetWindowRect(ball, &after);
 			Check(before.left != after.left || before.top != after.top, "drag moved floating ball");
