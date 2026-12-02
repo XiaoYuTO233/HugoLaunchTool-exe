@@ -170,6 +170,12 @@ build\tests\x64\FloatingBallUiTests.exe build\x64\Release\HugoLaunchTool.exe
 
 自动化还会按需运行实际注册的任务，读取面板的管理员权限和 UIAccess 令牌并核对交互会话。它在无锁屏和已有模拟锁屏的情况下从启动前记录面板显示事件，验证重复触发、监控保持停止、悬浮球交互和回到托盘。签名损坏用例会暂时改动测试安装的副本，核对面板提示和启动结果，并确认原任务配置保留。旧 Run 迁移、删除失败回滚和重复安装保留关闭状态同样在一次性测试机验证。
 
+### 候选构件
+
+Windows CI 通过后，在对应源码提交的构建记录中打开 **Artifacts**，按架构下载 `HugoLaunchTool-candidate-x64` 或 `HugoLaunchTool-candidate-Win32`。解压后的独立 EXE、普通 ZIP 和 UIAccess 便捷安装 ZIP 均有 SHA-256 校验值。 `BUILD.txt` 记录源码提交、构建记录和目标架构，`SHA256SUMS` 记录三份交付文件的校验值。Windows 可用 `Get-FileHash -Algorithm SHA256 .\HugoLaunchTool-x64.exe` 计算校验值，再与对应条目比对。 [Windows 工作流运行记录](https://github.com/XiaoYuTO233/HugoLaunchTool-exe/actions/workflows/windows.yml)
+
+便捷安装时先完整解压内层 UIAccess ZIP，再运行其中的「双击安装.cmd」。候选版本供以下实机验收使用，正式发布以验收记录为准。
+
 ### 实机验收
 
 记录测试日期、源码提交或包的 SHA-256、Windows 版本与架构、希沃版本和账户类型。每项记录通过、失败或未测，并注明面板提示及 Windows 错误码。

@@ -12,6 +12,8 @@ HugoLaunchTool 是 Windows 上的希沃进程与服务管理工具，提供图�
 
 UIAccess 安装包通过 `build.ps1 -UIAccess` 生成，随包提供安装脚本、使用说明和许可证。签名私钥由目标电脑生成并留在本机，证书信任在重启后继续有效。下载文件的构建来源与 SHA-256 校验值见 [BUILD.txt](prebuilt/windows-x64/BUILD.txt)。安装细节见 [UIAccess 获取与安装](docs/HugoLaunchTool.md#uiaccess-获取与安装)。
 
+实机验收使用 Windows 工作流 **Artifacts** 中的 `HugoLaunchTool-candidate-x64` 或 `HugoLaunchTool-candidate-Win32`。每份构件包含独立 EXE、普通 ZIP、UIAccess 便捷安装 ZIP、源码提交和 SHA-256。 [Windows 工作流运行记录](https://github.com/XiaoYuTO233/HugoLaunchTool-exe/actions/workflows/windows.yml) · [核验说明](docs/HugoLaunchTool.md#候选构件)
+
 ## 构建和使用
 
 在安装了 Visual Studio 2022 或 Visual Studio Build Tools 2022、MSVC v143 与 Windows SDK 的 Windows 上，运行 `build.ps1` 构建 x64 版本。构建 32 位版本时加上 `-Platform Win32`。
