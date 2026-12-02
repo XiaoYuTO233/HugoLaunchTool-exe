@@ -60,7 +60,7 @@ jobs:
         shell: pwsh
         run: ./build.ps1 -Platform ${{ matrix.platform }} -UIAccess
       - name: Verify signed UIAccess installation on disposable runner
-        shell: pwsh
+        shell: powershell
         run: ./tests/Test-UIAccessInstall.ps1 -Platform ${{ matrix.platform }}
       - uses: actions/upload-artifact@v4
         with:

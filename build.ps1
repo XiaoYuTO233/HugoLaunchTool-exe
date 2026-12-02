@@ -1,4 +1,4 @@
-[CmdletBinding()]
+﻿[CmdletBinding()]
 param(
     [ValidateSet('x64', 'Win32')]
     [string]$Platform = 'x64',
@@ -48,7 +48,13 @@ $packageInputs = @(
     (Join-Path $PSScriptRoot 'third_party/WinUtils/LICENSE-WinUtils')
     (Join-Path $PSScriptRoot 'docs/HugoLaunchTool.md')
 )
-if ($UIAccess) { $packageInputs += (Join-Path $PSScriptRoot 'Install-UIAccess.ps1') }
+if ($UIAccess) {
+    $packageInputs += @(
+        (Join-Path $PSScriptRoot 'Install-UIAccess.ps1')
+        (Join-Path $PSScriptRoot 'setup/双击安装.cmd')
+        (Join-Path $PSScriptRoot 'setup/使用说明.txt')
+    )
+}
 foreach ($path in $packageInputs) {
     if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
         throw "Packaging input is missing: $path"

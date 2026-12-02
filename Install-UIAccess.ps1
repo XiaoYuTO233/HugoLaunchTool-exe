@@ -1,12 +1,15 @@
-[CmdletBinding(SupportsShouldProcess = $true)]
+﻿[CmdletBinding(SupportsShouldProcess = $true)]
 param(
     [string]$ExecutablePath = (Join-Path $PSScriptRoot 'HugoLaunchTool-UIAccess.exe'),
     [switch]$TrustLocalCertificate,
-    [switch]$Launch
+    [switch]$Launch,
+    [switch]$CreateShortcuts,
+    [switch]$EasySetup
 )
 
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
+if ($EasySetup) { $CreateShortcuts = $true; $Launch = $true }
 $source = (Resolve-Path -LiteralPath $ExecutablePath).ProviderPath
 $image = [IO.File]::ReadAllBytes($source)
 if ($image.Length -lt 64 -or $image[0] -ne 0x4d -or $image[1] -ne 0x5a) { throw 'The input is not a Windows executable.' }
@@ -31,6 +34,8 @@ if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administra
     $arguments = '-NoProfile -ExecutionPolicy Bypass -File "' + $PSCommandPath + '" -ExecutablePath "' + $source + '"'
     if ($TrustLocalCertificate) { $arguments += ' -TrustLocalCertificate' }
     if ($Launch) { $arguments += ' -Launch' }
+    if ($CreateShortcuts) { $arguments += ' -CreateShortcuts' }
+    if ($EasySetup) { $arguments += ' -EasySetup' }
     $child = Start-Process (Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe') -Verb RunAs -ArgumentList $arguments -Wait -PassThru
     if ($child.ExitCode -ne 0) { throw "UIAccess installation failed or was cancelled (exit code $($child.ExitCode))." }
     return
@@ -81,7 +86,14 @@ $certificate = Get-ChildItem Cert:\LocalMachine\My | Where-Object {
 $alreadyTrusted = $certificate -and (Test-Path ('Cert:\LocalMachine\Root\' + $certificate.Thumbprint))
 if (-not $alreadyTrusted -and -not $TrustLocalCertificate) {
     $consent = 'This will generate or reuse a LOCAL, non-exportable code-signing key, trust its public certificate on THIS computer, and install HugoLaunchTool in Program Files. No private key is uploaded or included in the package. Continue?'
-    if (-not $PSCmdlet.ShouldContinue($consent, 'Enable UIAccess on this computer')) { throw 'Installation cancelled before changing certificate trust.' }
+    if ($EasySetup) {
+        Add-Type -AssemblyName System.Windows.Forms
+        $message = "安装程序将：`n`n1. 在本机生成或复用专用签名证书，并将其加入本机受信任的根证书。`n2. 签名 HugoLaunchTool 并安装到 Program Files。`n3. 创建桌面和开始菜单快捷方式，然后启动软件。`n`n私钥不可导出，仅保存在这台电脑，不会上传。证书信任通常只需确认一次，重启电脑后仍有效。`n`n是否同意并开始安装？"
+        $accepted = [System.Windows.Forms.MessageBox]::Show($message, 'HugoLaunchTool 安装确认',
+            [System.Windows.Forms.MessageBoxButtons]::YesNo, [System.Windows.Forms.MessageBoxIcon]::Warning,
+            [System.Windows.Forms.MessageBoxDefaultButton]::Button2) -eq [System.Windows.Forms.DialogResult]::Yes
+    } else { $accepted = $PSCmdlet.ShouldContinue($consent, 'Enable UIAccess on this computer') }
+    if (-not $accepted) { throw 'Installation cancelled before changing certificate trust.' }
 }
 
 $createdCertificate = $false
@@ -116,11 +128,34 @@ try {
         $file = Join-Path $PSScriptRoot $name
         if (Test-Path -LiteralPath $file) { Copy-Item -LiteralPath $file -Destination $destination -Force }
     }
+    $shortcutPaths = @()
+    if ($CreateShortcuts) {
+        $desktop = [Environment]::GetFolderPath('CommonDesktopDirectory')
+        $startMenu = Join-Path ([Environment]::GetFolderPath('CommonPrograms')) 'HugoLaunchTool'
+        $shell = New-Object -ComObject WScript.Shell
+        try {
+            foreach ($directory in @($desktop, $startMenu)) {
+                New-Item -ItemType Directory -Path $directory -Force | Out-Null
+                $shortcutPath = Join-Path $directory 'HugoLaunchTool.lnk'
+                $shortcut = $shell.CreateShortcut($shortcutPath)
+                try {
+                    $shortcut.TargetPath = $installed
+                    $shortcut.Arguments = '--gui'
+                    $shortcut.WorkingDirectory = $destination
+                    $shortcut.IconLocation = "$installed,0"
+                    $shortcut.Description = 'HugoLaunchTool (UIAccess)'
+                    $shortcut.Save()
+                } finally { [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($shortcut) }
+                $shortcutPaths += $shortcutPath
+            }
+        } finally { [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($shell) }
+    }
     Write-Host "Installed: $installed"
     Write-Host "Local certificate thumbprint: $($certificate.Thumbprint)"
     Write-Host 'Private key: non-exportable, stored only in the local machine certificate store.'
-    if ($Launch) { Start-Process -FilePath $installed -ArgumentList '--gui' | Out-Null }
-    [pscustomobject]@{ ExecutablePath = $installed; CertificateThumbprint = $certificate.Thumbprint; CertificateCreated = $createdCertificate; TrustAdded = $addedTrust }
+    $launchedProcessId = $null
+    if ($Launch) { $launchedProcessId = (Start-Process -FilePath $installed -ArgumentList '--gui' -PassThru).Id }
+    [pscustomobject]@{ ExecutablePath = $installed; CertificateThumbprint = $certificate.Thumbprint; CertificateCreated = $createdCertificate; TrustAdded = $addedTrust; ShortcutPaths = $shortcutPaths; LaunchedProcessId = $launchedProcessId }
 } finally {
     if ($staged -and (Test-Path -LiteralPath $staged)) { Remove-Item -LiteralPath $staged -Force }
     if (-not $installedSuccessfully -and $certificate) {

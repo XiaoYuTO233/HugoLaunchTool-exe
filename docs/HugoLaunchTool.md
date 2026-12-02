@@ -112,15 +112,19 @@ HugoLaunchTool.exe -h
 首次使用需要完成本机签名安装，无需已有商业签名证书：
 
 1. 下载并解压对应平台的 `HugoLaunchTool-UIAccess-*.zip`，保留包内文件。
-2. 在解压目录运行 `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Install-UIAccess.ps1`。
-3. 接受管理员授权，并在脚本中明确确认本机证书信任与 Program Files 安装。脚本会在目标电脑生成或复用专用、不可导出的代码签名私钥，信任其公开证书，签名程序并验证后安装。私钥只留在本机证书存储中，不上传、不随包分发。
-4. 回到普通版面板，点击「申请 UIAccess」，或运行安装后的程序；以窗口中的「UIAccess：已启用」为准。
+2. 双击解压目录中的 `双击安装.cmd`，无需手动输入命令。包内附有 `使用说明.txt`，安装不需要下载其他依赖。
+3. 接受 Windows 管理员授权，并在首次安装的中文确认窗口中同意本机证书信任与 Program Files 安装。脚本会在目标电脑生成或复用专用、不可导出的代码签名私钥，信任其公开证书，签名程序并验证后安装。私钥只留在本机证书存储中，不上传、不随包分发。取消确认时不会新增证书信任。
+4. 脚本自动创建桌面和开始菜单的 `HugoLaunchTool` 快捷方式，并启动软件；以窗口中的「UIAccess：已启用」为准。以后从快捷方式启动即可，重启电脑不需要重新安装证书，也不需要先打开普通版点击「申请 UIAccess」。
+
+快捷方式创建在公共桌面和公共开始菜单，使用不同管理员账号授权时，日常账号也能找到入口。更新时先退出软件，再解压新包并双击安装脚本；有效证书会复用，快捷方式会更新。安装出错或取消时，脚本窗口保留提示。程序和安装脚本均不生成日志文件。
+
+需要命令行安装时，运行 `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Install-UIAccess.ps1 -EasySetup`；也可单独使用 `-CreateShortcuts` 和 `-Launch` 参数。普通版中的「申请 UIAccess」按钮仍可切换到已安装版本。
 
 未安装前不要直接双击包内的 `HugoLaunchTool-UIAccess.exe`：它是待本机签名的构建输入，Windows 可能拒绝启动。x64 安装在 `Program Files\HugoLaunchTool`，32 位版在相应的 Program Files (x86) 目录。
 
 重启交接会保留持续监控或锁屏面板状态；新进程等待旧进程释放操作锁后再恢复监控，避免两个实例互相争用。UIAccess 已启用时申请按钮禁用，交接参数也只接受实际具有 UIAccess 标志的新进程，避免循环重启。
 
-本机证书信任属于一次性部署变更，首次安装必须明确确认；不接受时安装取消，普通版仍可使用。卸载时关闭程序并删除安装目录；如需移除本机签名证书，可在 `certlm.msc` 中按安装时显示的指纹，从「个人」及「受信任的根证书颁发机构」移除该专用证书。
+本机证书信任属于一次性部署变更，首次安装必须明确确认；不接受时安装取消，普通版仍可使用。卸载时关闭程序并删除安装目录及两处快捷方式；如需移除本机签名证书，可在 `certlm.msc` 中按安装时显示的指纹，从「个人」及「受信任的根证书颁发机构」移除该专用证书。
 
 构建 UIAccess 安装包可运行 `build.ps1 -UIAccess`（32 位加 `-Platform Win32`）。普通版和 UIAccess 版使用独立输出目录；两者均不生成日志文件。此实现走 Windows 的签名、安装位置和清单验证流程，不接入上游运行时系统令牌获取方式。UIAccess 仍不能覆盖 Windows 登录或 UAC 安全桌面，具体希沃版本的置顶效果需要实机验证。参阅 [Windows UIAccess 说明](https://learn.microsoft.com/en-us/windows/win32/winauto/uiauto-securityoverview)。
 
@@ -153,7 +157,7 @@ msbuild tests\FloatingBallUiTests.vcxproj /m /p:Configuration=Release /p:Platfor
 build\tests\x64\FloatingBallUiTests.exe build\x64\Release\HugoLaunchTool.exe
 ```
 
-诊断测试通过独立进程创建中文标题的全屏、隐藏、最小化、非全屏和不同标题窗口，验证实际跨进程枚举、标题读取和筛选；另检查副屏负坐标、窗口偏移、误差边界、类名不替代标题及失败报告。GUI 测试运行真实程序，检查悬浮球显示、拖动、展开、最小化、锁屏消失后的恢复、设置开关和退出清理；测试会暂时设置自动悬浮球选项，结束时恢复原设置。GitHub Actions 在一次性 Windows 测试机上构建和测试 x64、Win32 两个平台，包括本机签名安装、真实 UIAccess 标志和监控重启交接；测试结束后移除测试安装及临时证书。发布的 UIAccess ZIP 仍是待目标电脑本机签名的安装包，不包含测试私钥或证书。
+诊断测试通过独立进程创建中文标题的全屏、隐藏、最小化、非全屏和不同标题窗口，验证实际跨进程枚举、标题读取和筛选；另检查副屏负坐标、窗口偏移、误差边界、类名不替代标题及失败报告。GUI 测试运行真实程序，检查悬浮球显示、拖动、展开、最小化、锁屏消失后的恢复、设置开关和退出清理；测试会暂时设置自动悬浮球选项，结束时恢复原设置。GitHub Actions 在一次性 Windows 测试机上构建和测试 x64、Win32 两个平台，包括解压后的便捷包、含中文与空格的路径、Windows PowerShell 5.1 安装、两处快捷方式、从桌面快捷方式启动的真实 UIAccess、一键脚本自动启动、重复安装证书复用、不完整安装包失败提示和监控重启交接；测试结束后移除测试安装、快捷方式及临时证书。发布的 UIAccess ZIP 仍是待目标电脑本机签名的安装包，不包含测试私钥或证书。
 
 ### 运行说明
 

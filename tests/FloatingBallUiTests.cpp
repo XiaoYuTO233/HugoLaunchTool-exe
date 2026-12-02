@@ -123,7 +123,9 @@ namespace {
 		explicit App(const wchar_t* executable) {
 			SHELLEXECUTEINFOW startup{};
 			startup.cbSize = sizeof(startup); startup.fMask = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC;
-			startup.lpFile = executable; startup.lpParameters = L"--gui"; startup.nShow = SW_SHOWNORMAL;
+			startup.lpFile = executable;
+			startup.lpParameters = std::filesystem::path(executable).extension() == L".lnk" ? nullptr : L"--gui";
+			startup.nShow = SW_SHOWNORMAL;
 			Check(ShellExecuteExW(&startup) != FALSE && startup.hProcess, "start actual application through Windows shell");
 			process.hProcess = startup.hProcess;
 			process.dwProcessId = GetProcessId(process.hProcess);
