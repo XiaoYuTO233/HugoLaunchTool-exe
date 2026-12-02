@@ -856,9 +856,8 @@ namespace HugoLaunchTool {
 						changingStartup_ = false;
 						startupStatus_ = update.startupStatus.value_or(StartupStatus{
 							StartupState::Missing, OperationError{ OperationStage::ReadStartupRegistration, ERROR_UNHANDLED_EXCEPTION } });
-						ShowStartupButton();
+						RefreshStartupButton();
 						AppendActivity(update.message);
-						RefreshControls();
 						break;
 					}
 				}
@@ -904,7 +903,7 @@ namespace HugoLaunchTool {
 					const bool canRun = active_ == PanelAction::None || (monitoring && button.action != PanelAction::Kill);
 					EnableWindow(GetDlgItem(window_, button.id), canSelect && canRun);
 				}
-				EnableWindow(GetDlgItem(window_, IDC_LAUNCH_STARTUP), !closing_ && !startupWorker_.joinable());
+				RefreshStartupButton();
 				EnableWindow(GetDlgItem(window_, IDC_LAUNCH_DIAGNOSE_WINDOWS), !closing_ && !diagnosticWorker_.joinable());
 				EnableWindow(GetDlgItem(window_, IDC_LAUNCH_AUTO_BALL), !closing_);
 				EnableWindow(GetDlgItem(window_, IDC_LAUNCH_REQUEST_UIACCESS), canSelect &&
@@ -929,13 +928,14 @@ namespace HugoLaunchTool {
 				SendMessageW(details, EM_SCROLLCARET, 0, 0);
 			}
 
-			void ShowStartupButton() const {
+			void RefreshStartupButton() const {
 				const wchar_t* label = L"创建登录任务";
 				if (startupStatus_.error) label = L"检查登录任务";
 				else if (startupStatus_.state == StartupState::Disabled) label = L"启用登录任务";
 				else if (startupStatus_.state == StartupState::Enabled) label = L"关闭登录任务";
 				else if (startupStatus_.state == StartupState::Outdated) label = L"修复登录任务";
 				SetDlgItemTextW(window_, IDC_LAUNCH_STARTUP, label);
+				EnableWindow(GetDlgItem(window_, IDC_LAUNCH_STARTUP), !closing_ && !startupWorker_.joinable());
 			}
 
 			void RefreshStartupTask(std::optional<StartupChange> change = std::nullopt, bool report = false) {
@@ -976,10 +976,9 @@ namespace HugoLaunchTool {
 				catch (const std::exception& error) {
 					changingStartup_ = false;
 					startupStatus_.error = OperationError{ OperationStage::ReadStartupRegistration, ERROR_NOT_ENOUGH_MEMORY };
-					ShowStartupButton();
 					AppendActivity(ExceptionMessage(error));
 				}
-				RefreshControls();
+				RefreshStartupButton();
 			}
 
 			void ToggleStartupRegistration() {
