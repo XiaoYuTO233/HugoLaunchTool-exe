@@ -33,10 +33,15 @@ public static class SetupTokenTest {
 '@
 
 function Invoke-SetupBatch([string]$Path) {
-    $process = Start-Process $env:ComSpec -ArgumentList ('/d /s /c ""' + $Path + '" <nul"') -NoNewWindow -PassThru
-    if (-not $process.WaitForExit(60000)) { $process.Kill(); throw 'One-click setup did not finish within one minute.' }
-    $process.Refresh()
-    return $process.ExitCode
+    $start = New-Object System.Diagnostics.ProcessStartInfo
+    $start.FileName = $env:ComSpec
+    $start.Arguments = '/d /s /c ""' + $Path + '" <nul"'
+    $start.UseShellExecute = $false
+    $process = [System.Diagnostics.Process]::Start($start)
+    try {
+        if (-not $process.WaitForExit(60000)) { $process.Kill(); throw 'One-click setup did not finish within one minute.' }
+        return $process.ExitCode
+    } finally { $process.Dispose() }
 }
 
 function Get-InstalledProcess([string]$Path) {
