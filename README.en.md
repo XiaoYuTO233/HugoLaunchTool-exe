@@ -6,6 +6,8 @@ HugoLaunchTool is a Windows desktop panel for managing Seewo services and proces
 
 Status and diagnostics stay in the current application or console window; no log files are written.
 
+Parts of this project's source code come from the open-source HugoProgs project. [HugoProgs upstream repository](https://github.com/HugoWidget/HugoProgs)
+
 ## Download
 
 | Windows | Standalone EXE | Portable ZIP | One-click UIAccess installer |

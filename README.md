@@ -4,6 +4,8 @@
 
 HugoLaunchTool 是 Windows 上的希沃进程与服务管理工具，提供图形面板和命令行。它可以启动或重启希沃核心服务、单次结束指定进程，也可以由用户手动开启持续监控。检测到符合条件的「希沃管家」全屏窗口时，面板可通过悬浮球展开。运行状态和诊断结果显示在界面或控制台中，无需查找日志文件。
 
+本项目的部分源码来自开源项目 HugoProgs。 [HugoProgs 上游仓库](https://github.com/HugoWidget/HugoProgs)
+
 ## 下载
 
 | Windows | 独立 EXE | 便携 ZIP | UIAccess 一键安装包 |
