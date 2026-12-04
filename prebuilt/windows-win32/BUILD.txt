@@ -1,0 +1,10 @@
+Built from source commit: 7018d154a3ca5d5c123c71a5bbbfe9f6cb967d55
+Windows build and test run: https://github.com/XiaoYuTO233/HugoLaunchTool-exe/actions/runs/46941599429
+Platform: Win32, MSVC v143, Release
+On-device acceptance: confirmed by the repository maintainer on 2026-12-05.
+Portable executable SHA-256 (HugoLaunchTool.exe): 7f6f0c8d99cdec213be2386ce75168e15fdfb15d6a3772071efbc60cef8fcb76
+Portable package SHA-256 (HugoLaunchTool-Win32.zip): d8c2469fedd8b43056a45961aa3f51d0e43d8ad431eb4ab1ff2e70dae9eb03fb
+UIAccess easy installation package SHA-256 (HugoLaunchTool-UIAccess-Win32.zip): 680be31934cc2bf3c9a7aa0df890a8cb9ff8540cb7e9193c88aa5a2a2364d60d
+UIAccess build input executable SHA-256 (unsigned): 8067e8e4ac49fb2a7a29e7ecc601011e39f3a46fb8772189921ecf1a8fd03c47
+Login launcher build input SHA-256 (unsigned): 7f6f0c8d99cdec213be2386ce75168e15fdfb15d6a3772071efbc60cef8fcb76
+The installer signs both executables on the target computer after approval.

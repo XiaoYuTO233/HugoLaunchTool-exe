@@ -81,7 +81,7 @@ HugoLaunchTool.exe -h
 
 使用新版便捷包安装后，可在面板底部为当前管理员账户创建、启用或关闭登录任务。任务按用户 SID 区分，在当前账户登录时运行 Program Files 内的签名启动器。启动器通过 Windows Shell 打开同目录签名可信的 UIAccess 面板。面板读取实际管理员权限与 UIAccess 后进入托盘。普通版和安装版显示同一个任务的状态。修改任务需要当前账户的管理员授权。
 
-如果任务的路径、参数或其他配置过期，按钮会显示「修复登录任务」，可选择修复并启用或关闭任务。发现旧版 Run 项时，按钮会提供迁移或关闭选项。迁移会先写入并回读确认新任务，再移除当前账户下名为 `HugoLaunchTool` 的旧值。关闭时一并清理该旧值。真实注销重登、重启后登录及权限验收见 [ToDo.md](../ToDo.md)。
+如果任务的路径、参数或其他配置过期，按钮会显示「修复登录任务」，可选择修复并启用或关闭任务。发现旧版 Run 项时，按钮会提供迁移或关闭选项。迁移会先写入并回读确认新任务，再移除当前账户下名为 `HugoLaunchTool` 的旧值。关闭时一并清理该旧值。 [注销重登、重启和权限验收记录](../ToDo.md#验收清单)
 
 手动运行 `HugoLaunchTool.exe --gui-tray` 可直接驻留系统托盘。双击托盘图标或选择「打开面板」可显示面板。自动悬浮球开启时，检测到希沃锁屏仍会显示球，解除锁屏后恢复托盘状态。若启动时系统托盘尚未就绪，程序会短暂重试，仍无法注册时显示面板和失败提示。
 
@@ -170,13 +170,15 @@ build\tests\x64\FloatingBallUiTests.exe build\x64\Release\HugoLaunchTool.exe
 
 自动化还会按需运行实际注册的任务，读取面板的管理员权限和 UIAccess 令牌并核对交互会话。它在无锁屏和已有模拟锁屏的情况下从启动前记录面板显示事件，验证重复触发、监控保持停止、悬浮球交互和回到托盘。签名损坏用例会暂时改动测试安装的副本，核对面板提示和启动结果，并确认原任务配置保留。旧 Run 迁移、删除失败回滚和重复安装保留关闭状态同样在一次性测试机验证。
 
-### 候选构件
+### 预编译下载校验
 
-Windows CI 通过后，在对应源码提交的构建记录中打开 **Artifacts**，按架构下载 `HugoLaunchTool-candidate-x64` 或 `HugoLaunchTool-candidate-Win32`。解压后的独立 EXE、普通 ZIP 和 UIAccess 便捷安装 ZIP 均有 SHA-256 校验值。 `BUILD.txt` 记录源码提交、构建记录和目标架构，`SHA256SUMS` 记录三份交付文件的校验值。Windows 可用 `Get-FileHash -Algorithm SHA256 .\HugoLaunchTool-x64.exe` 计算校验值，再与对应条目比对。 [Windows 工作流运行记录](https://github.com/XiaoYuTO233/HugoLaunchTool-exe/actions/workflows/windows.yml)
+中英文 README 提供 x64 和 Win32 的独立 EXE、普通 ZIP 和 UIAccess 便捷安装 ZIP。各架构目录中的 `BUILD.txt` 记录源码提交、自动化测试和每份文件的 SHA-256。可以用 `Get-FileHash -Algorithm SHA256 .\HugoLaunchTool.exe` 计算下载文件的校验值并比对对应条目。 [x64 构建记录](../prebuilt/windows-x64/BUILD.txt) · [Win32 构建记录](../prebuilt/windows-win32/BUILD.txt)
 
-便捷安装时先完整解压内层 UIAccess ZIP，再运行其中的「双击安装.cmd」。候选版本供以下实机验收使用，正式发布以验收记录为准。
+便捷安装时先完整解压 UIAccess ZIP，再运行其中的「双击安装.cmd」。候选包归档保留原构建和测试来源。 [候选包归档](../prebuilt/candidates/7018d15/)
 
 ### 实机验收
+
+维护者于 2026-12-05 确认本次实机验收清单全部通过。 [验收记录](../ToDo.md#验收清单)
 
 记录测试日期、源码提交或包的 SHA-256、Windows 版本与架构、希沃版本和账户类型。每项记录通过、失败或未测，并注明面板提示及 Windows 错误码。
 
