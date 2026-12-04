@@ -85,13 +85,6 @@ namespace HugoLaunchTool {
 		std::optional<OperationError> error;
 	};
 
-	enum class StartupState { Disabled, Enabled, DifferentPath };
-
-	struct StartupStatus {
-		StartupState state;
-		std::optional<OperationError> error;
-	};
-
 	ProcessResult StopSeewoProcesses();
 	// Remove only this application's known legacy log; never create a replacement.
 	DWORD RemoveLegacyLogFile();
@@ -99,8 +92,6 @@ namespace HugoLaunchTool {
 	ServiceStatusResult QuerySeewoServiceStatus();
 	RestartResult RestartSeewo();
 	ElevationResult RequestAdministrator(const std::wstring& arguments, HWND owner = nullptr);
-	StartupStatus QueryStartupRegistration();
-	std::optional<OperationError> SetStartupRegistration(bool enabled);
 
 	// Runs on the caller's worker thread and wakes promptly when stop is requested.
 	void MonitorSeewoProcesses(std::stop_token stopToken,

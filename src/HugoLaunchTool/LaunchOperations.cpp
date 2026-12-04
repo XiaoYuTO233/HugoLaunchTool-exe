@@ -29,17 +29,8 @@ namespace HugoLaunchTool {
 		constexpr auto kServiceStartTimeout = 30s;
 		constexpr auto kServicePollInterval = 250ms;
 		constexpr auto kMonitorInterval = 1s;
-		constexpr wchar_t kStartupKey[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
-		constexpr wchar_t kStartupName[] = L"HugoLaunchTool";
-
 		using KernelHandle = std::unique_ptr<void, decltype(&CloseHandle)>;
 		using ServiceHandle = std::unique_ptr<std::remove_pointer_t<SC_HANDLE>, decltype(&CloseServiceHandle)>;
-
-		std::wstring StartupCommand() {
-			const auto executable = WinUtils::GetCurrentProcessPath();
-			if (executable.empty()) return {};
-			return L"\"" + executable + L"\" --gui";
-		}
 
 		std::optional<OperationError> RequestProcessTermination(DWORD pid) {
 			const KernelHandle process(OpenProcess(PROCESS_TERMINATE, FALSE, pid), CloseHandle);
@@ -214,44 +205,6 @@ namespace HugoLaunchTool {
 			return { ElevationStatus::Failed, OperationError{ OperationStage::RequestElevation, GetLastError() } };
 		}
 		return { ElevationStatus::Relaunched, std::nullopt };
-	}
-
-	StartupStatus QueryStartupRegistration() {
-		wchar_t command[MAX_PATH + 1]{};
-		DWORD size = sizeof(command);
-		const LSTATUS result = RegGetValueW(HKEY_CURRENT_USER, kStartupKey, kStartupName,
-			RRF_RT_REG_SZ, nullptr, command, &size);
-		if (result == ERROR_FILE_NOT_FOUND || result == ERROR_PATH_NOT_FOUND) return { StartupState::Disabled, std::nullopt };
-		if (result == ERROR_MORE_DATA || result == ERROR_UNSUPPORTED_TYPE) return { StartupState::DifferentPath, std::nullopt };
-		if (result != ERROR_SUCCESS) {
-			return { StartupState::Disabled, OperationError{ OperationStage::ReadStartupRegistration, static_cast<DWORD>(result) } };
-		}
-		const auto expected = StartupCommand();
-		const bool matches = !expected.empty() && CompareStringOrdinal(command, -1, expected.c_str(), -1, TRUE) == CSTR_EQUAL;
-		return { matches ? StartupState::Enabled : StartupState::DifferentPath, std::nullopt };
-	}
-
-	std::optional<OperationError> SetStartupRegistration(bool enabled) {
-		LSTATUS result = ERROR_SUCCESS;
-		if (enabled) {
-			const auto command = StartupCommand();
-			if (command.empty() || command.size() > MAX_PATH) {
-				return OperationError{ OperationStage::WriteStartupRegistration, ERROR_FILENAME_EXCED_RANGE };
-			}
-			HKEY key = nullptr;
-			result = RegCreateKeyExW(HKEY_CURRENT_USER, kStartupKey, 0, nullptr, 0, KEY_SET_VALUE, nullptr, &key, nullptr);
-			if (result == ERROR_SUCCESS) {
-				const auto size = static_cast<DWORD>((command.size() + 1) * sizeof(wchar_t));
-				result = RegSetValueExW(key, kStartupName, 0, REG_SZ, reinterpret_cast<const BYTE*>(command.c_str()), size);
-				RegCloseKey(key);
-			}
-		}
-		else {
-			result = RegDeleteKeyValueW(HKEY_CURRENT_USER, kStartupKey, kStartupName);
-			if (result == ERROR_FILE_NOT_FOUND || result == ERROR_PATH_NOT_FOUND) return std::nullopt;
-		}
-		if (result == ERROR_SUCCESS) return std::nullopt;
-		return OperationError{ OperationStage::WriteStartupRegistration, static_cast<DWORD>(result) };
 	}
 
 	void MonitorSeewoProcesses(std::stop_token stopToken,

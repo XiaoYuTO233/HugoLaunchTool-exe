@@ -29,10 +29,9 @@ if (-not $msbuild) {
 }
 
 $project = Join-Path $PSScriptRoot 'src/HugoLaunchTool/HugoLaunchTool.vcxproj'
-$buildArgs = @($project, '/m', '/t:Build', '/p:Configuration=Release', "/p:Platform=$Platform")
-if ($UIAccess) {
-    $buildArgs += @('/p:UiAccessBuild=true')
-}
+$standardBuildArgs = @($project, '/m', '/t:Build', '/p:Configuration=Release', "/p:Platform=$Platform")
+$buildArgs = $standardBuildArgs
+if ($UIAccess) { $buildArgs = $standardBuildArgs + '/p:UiAccessBuild=true' }
 & $msbuild @buildArgs
 $buildExit = $LASTEXITCODE
 if ($buildExit -ne 0) {
@@ -49,7 +48,12 @@ $packageInputs = @(
     (Join-Path $PSScriptRoot 'docs/HugoLaunchTool.md')
 )
 if ($UIAccess) {
+    & $msbuild @standardBuildArgs
+    if ($LASTEXITCODE -ne 0) { throw "MSBuild failed for the login launcher (exit code $LASTEXITCODE)." }
+    $launcher = Join-Path (Split-Path $executable) 'HugoLaunchTool-Login.exe'
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot "build/$Platform/Release/HugoLaunchTool.exe") -Destination $launcher -Force
     $packageInputs += @(
+        $launcher
         (Join-Path $PSScriptRoot 'Install-UIAccess.ps1')
         (Join-Path $PSScriptRoot 'setup/双击安装.cmd')
         (Join-Path $PSScriptRoot 'setup/使用说明.txt')

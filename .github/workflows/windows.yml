@@ -62,6 +62,91 @@ jobs:
       - name: Verify signed UIAccess installation on disposable runner
         shell: powershell
         run: ./tests/Test-UIAccessInstall.ps1 -Platform ${{ matrix.platform }}
+      - name: Verify and stage the Windows candidate
+        shell: pwsh
+        env:
+          HUGO_BUILD_PLATFORM: ${{ matrix.platform }}
+        run: |
+          $platform = $env:HUGO_BUILD_PLATFORM
+          $portable = "build/$platform/Release/HugoLaunchTool.exe"
+          $uiAccess = "build/$platform/UIAccess/Release/HugoLaunchTool-UIAccess.exe"
+          $launcher = "build/$platform/UIAccess/Release/HugoLaunchTool-Login.exe"
+          $portableZip = "dist/HugoLaunchTool-$platform.zip"
+          $uiAccessZip = "dist/HugoLaunchTool-UIAccess-$platform.zip"
+          $expectedMachine = if ($platform -eq 'x64') { 0x8664 } else { 0x014c }
+
+          foreach ($file in @($portable, $uiAccess, $launcher)) {
+            $bytes = [IO.File]::ReadAllBytes((Resolve-Path -LiteralPath $file).Path)
+            if ($bytes.Length -lt 64 -or [BitConverter]::ToUInt16($bytes, 0) -ne 0x5a4d) {
+              throw "Missing MZ header in $file."
+            }
+            $offset = [BitConverter]::ToInt32($bytes, 0x3c)
+            if ($offset -lt 64 -or $offset -gt $bytes.Length - 6 -or
+                [BitConverter]::ToUInt32($bytes, $offset) -ne 0x4550 -or
+                [BitConverter]::ToUInt16($bytes, $offset + 4) -ne $expectedMachine) {
+              throw "Unexpected PE header or architecture in $file."
+            }
+            if ((Get-AuthenticodeSignature -LiteralPath $file).Status -ne 'NotSigned') {
+              throw "Unexpected Authenticode signature in build input $file."
+            }
+          }
+
+          function Confirm-Package([string]$Path, [string[]]$Documents, [hashtable]$Executables) {
+            $zip = [IO.Compression.ZipFile]::OpenRead((Resolve-Path -LiteralPath $Path).Path)
+            try {
+              $expected = $Documents + @($Executables.Keys)
+              $entries = @($zip.Entries | ForEach-Object FullName)
+              if ($entries.Count -ne $expected.Count -or (Compare-Object $expected $entries -CaseSensitive)) {
+                throw "Unexpected files in $Path."
+              }
+              foreach ($name in $Executables.Keys) {
+                $stream = $zip.GetEntry($name).Open()
+                try { $packedHash = (Get-FileHash -InputStream $stream -Algorithm SHA256).Hash }
+                finally { $stream.Dispose() }
+                if ($packedHash -ne (Get-FileHash -LiteralPath $Executables[$name] -Algorithm SHA256).Hash) {
+                  throw "Packaged executable $name differs from its build output."
+                }
+              }
+            } finally { $zip.Dispose() }
+          }
+
+          $documents = @('LICENSE', 'LICENSE-WinUtils', 'HugoLaunchTool.md')
+          Confirm-Package $portableZip $documents @{ 'HugoLaunchTool.exe' = $portable }
+          Confirm-Package $uiAccessZip ($documents + @('Install-UIAccess.ps1', '双击安装.cmd', '使用说明.txt')) @{
+            'HugoLaunchTool-UIAccess.exe' = $uiAccess
+            'HugoLaunchTool-Login.exe' = $launcher
+          }
+
+          $commit = git rev-parse HEAD
+          if ($LASTEXITCODE -ne 0 -or $commit -ne $env:GITHUB_SHA) {
+            throw 'Could not verify the checkout against the workflow source commit.'
+          }
+          $candidate = Join-Path 'dist/candidates' $platform
+          New-Item -ItemType Directory -Path $candidate -Force | Out-Null
+          $exeName = "HugoLaunchTool-$platform.exe"
+          Copy-Item -LiteralPath $portable -Destination (Join-Path $candidate $exeName)
+          Copy-Item -LiteralPath $portableZip, $uiAccessZip -Destination $candidate
+          $files = @($exeName, (Split-Path $portableZip -Leaf), (Split-Path $uiAccessZip -Leaf))
+          $hashes = $files | Sort-Object | ForEach-Object {
+            $hash = (Get-FileHash -LiteralPath (Join-Path $candidate $_) -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$hash  $_"
+          }
+          $hashes | Set-Content -LiteralPath (Join-Path $candidate 'SHA256SUMS') -Encoding ascii
+          @(
+            "Source commit: $commit"
+            "Windows build and test run: $env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID"
+            "Platform: $platform, MSVC v143, Release"
+            'Candidate for real Windows login and Seewo acceptance.'
+            'SHA256SUMS covers the standalone executable and both inner ZIP files.'
+            'The UIAccess installer signs the panel and login launcher on the target computer.'
+          ) | Set-Content -LiteralPath (Join-Path $candidate 'BUILD.txt') -Encoding ascii
+          $summary = @("### Windows candidate ($platform)", '', "Source commit $commit", '', '~~~')
+          Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value ($summary + $hashes + @('~~~', ''))
+      - uses: actions/upload-artifact@v4
+        with:
+          name: HugoLaunchTool-candidate-${{ matrix.platform }}
+          path: dist/candidates/${{ matrix.platform }}/
+          if-no-files-found: error
       - uses: actions/upload-artifact@v4
         with:
           name: HugoLaunchTool-${{ matrix.platform }}

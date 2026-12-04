@@ -2,6 +2,8 @@
 #include "WinUtils/StrConvert.h"
 
 #include "LaunchPanel.h"
+#include "PanelInstance.h"
+#include "StartupTask.h"
 #include "LaunchMessages.h"
 #include "LockWindowDetector.h"
 #include "DpiContext.h"
@@ -29,11 +31,15 @@ namespace HugoLaunchTool {
 		constexpr UINT kBallActivate = WM_APP + 4;
 		constexpr UINT kBallMoved = WM_APP + 5;
 		constexpr UINT kBallExit = WM_APP + 6;
+		constexpr UINT kFinishHandoff = WM_APP + 7;
 		constexpr UINT kTrayIconId = 1;
 		constexpr UINT_PTR kServiceTimer = 1;
 		constexpr UINT_PTR kLockTimer = 2;
 		constexpr UINT_PTR kTopmostTimer = 3;
+		constexpr UINT_PTR kTrayStartupTimer = 4;
 		constexpr UINT kServiceRefreshMs = 3000;
+		constexpr UINT kTrayStartupRetryMs = 250;
+		constexpr ULONGLONG kTrayStartupGraceMs = 8000;
 		constexpr std::size_t kHistoryLimit = 1'000'000;
 		constexpr wchar_t kSettingsKey[] = L"Software\\HugoLaunchTool";
 		constexpr wchar_t kAutoBallSetting[] = L"AutomaticLockBall";
@@ -88,21 +94,28 @@ namespace HugoLaunchTool {
 			return { L"操作失败", WinUtils::ConvertString<std::wstring>(error.what()), true };
 		}
 
-		enum class UpdateKind { MonitorReport, ActionComplete, ServiceStatus, WindowDiagnostics, LockObservation };
+		enum class UpdateKind { MonitorReport, ActionComplete, ServiceStatus, WindowDiagnostics, LockObservation, StartupTask };
 
 		struct WorkerUpdate {
 			UpdateKind kind;
 			OperationMessage message;
 			std::optional<ServiceStatusResult> status;
 			std::optional<LockWindowObservation> lockObservation{};
+			std::optional<StartupStatus> startupStatus{};
 		};
 
 		class Panel {
 		public:
-			int Run(HINSTANCE instance, int showCommand, PanelAction initialAction, bool expandForLock) {
+			explicit Panel(PanelInstance& instance) : instance_(instance) {}
+
+			void CompleteHandoff() const {
+				if (handoffRelease_) SetEvent(handoffRelease_.get());
+			}
+
+			int Run(HINSTANCE instance, int showCommand, PanelLaunchOptions launch) {
 				const PhysicalCoordinates coordinates;
 				initialShowCommand_ = showCommand == SW_HIDE ? SW_SHOWNORMAL : showCommand;
-				preferLockPanel_ = expandForLock || initialAction != PanelAction::None;
+				preferLockPanel_ = launch.expandForLock;
 				const HWND window = CreateDialogParamW(instance, MAKEINTRESOURCEW(IDD_LAUNCH_PANEL), nullptr,
 					DialogProc, reinterpret_cast<LPARAM>(this));
 				if (!window) {
@@ -112,9 +125,27 @@ namespace HugoLaunchTool {
 					return 1;
 				}
 
-				if (!initialDisplayPending_) ShowWindow(window, initialShowCommand_);
-				if (initialAction != PanelAction::None) {
-					PostMessageW(window, kInitialAction, static_cast<WPARAM>(initialAction), 0);
+				if (launch.mode == PanelLaunchMode::Tray) {
+					// Explorer may still be starting when the user logs in.
+					const auto now = GetTickCount64();
+					initialTrayDeadline_ = SetTimer(window, kTrayStartupTimer, kTrayStartupRetryMs, nullptr)
+						? now + kTrayStartupGraceMs : now;
+					RetryInitialTray();
+				}
+				else {
+					initialDisplayPending_ = autoBallEnabled_;
+					if (!initialDisplayPending_) ShowWindow(window, initialShowCommand_);
+					StartLockDetection();
+				}
+				initialActionPending_ = launch.action != PanelAction::None;
+				const DWORD publishError = instance_.Publish(window);
+				if (publishError) {
+					const auto message = L"无法注册 HugoLaunchTool 面板（Windows 错误码 " + std::to_wstring(publishError) + L"）";
+					MessageBoxW(window, message.c_str(), L"HugoLaunchTool", MB_OK | MB_ICONERROR);
+					BeginClose();
+				}
+				else if (initialActionPending_) {
+					initialActionPending_ = PostMessageW(window, kInitialAction, static_cast<WPARAM>(launch.action), 0) != FALSE;
 				}
 
 				MSG message{};
@@ -125,7 +156,7 @@ namespace HugoLaunchTool {
 						DispatchMessageW(&message);
 					}
 				}
-				return received < 0 ? 1 : static_cast<int>(message.wParam);
+				return publishError ? static_cast<int>(publishError) : received < 0 ? 1 : static_cast<int>(message.wParam);
 			}
 
 		private:
@@ -140,8 +171,21 @@ namespace HugoLaunchTool {
 			}
 
 			INT_PTR HandleMessage(UINT message, WPARAM wParam, LPARAM lParam) {
+				if (message == instance_.ActivationMessage()) {
+					if (closing_) return FALSE;
+					ActivatePanel();
+					SetWindowLongPtrW(window_, DWLP_MSGRESULT, 1);
+					return TRUE;
+				}
+				if (message == instance_.HandoffMessage()) {
+					const auto result = AcceptHandoff(static_cast<DWORD>(wParam), lParam);
+					SetWindowLongPtrW(window_, DWLP_MSGRESULT, static_cast<LONG_PTR>(result));
+					return TRUE;
+				}
 				if (taskbarCreatedMessage_ && message == taskbarCreatedMessage_) {
-					if (!closing_ && trayRegistered_) {
+					if (closing_) return TRUE;
+					if (initialTrayDeadline_) RetryInitialTray();
+					else if (trayRegistered_) {
 						trayRegistered_ = false;
 						if (!EnsureTrayIcon() && hiddenToTray_) ShowTrayFailure();
 					}
@@ -157,12 +201,14 @@ namespace HugoLaunchTool {
 					ConfirmClose();
 					return TRUE;
 				case WM_ACTIVATE:
-					if (LOWORD(wParam) != WA_INACTIVE && !closing_) ShowStartupButton(QueryStartupRegistration());
+					if (LOWORD(wParam) != WA_INACTIVE && !closing_ && !choosingAction_) RefreshStartupTask();
 					return FALSE;
 				case WM_DESTROY:
+					instance_.Unpublish(window_);
 					KillTimer(window_, kServiceTimer);
 					KillTimer(window_, kLockTimer);
 					KillTimer(window_, kTopmostTimer);
+					KillTimer(window_, kTrayStartupTimer);
 					ball_.Destroy();
 					if (trayRegistered_) Shell_NotifyIconW(NIM_DELETE, &trayIcon_);
 					PostQuitMessage(0);
@@ -189,6 +235,10 @@ namespace HugoLaunchTool {
 					SetMinimumSize(*reinterpret_cast<MINMAXINFO*>(lParam));
 					return TRUE;
 				case WM_TIMER:
+					if (wParam == kTrayStartupTimer) {
+						if (initialTrayDeadline_ && !closing_) RetryInitialTray();
+						return TRUE;
+					}
 					if (wParam == kLockTimer) { RefreshLockWindow(); return TRUE; }
 					if (wParam == kTopmostTimer) { MaintainLockPresentation(); return TRUE; }
 					if (wParam != kServiceTimer) return FALSE;
@@ -214,7 +264,16 @@ namespace HugoLaunchTool {
 				case kBallExit:
 					if (lockPresentation_ != LockPresentation::Normal) BeginClose();
 					return TRUE;
+				case kFinishHandoff:
+					if (!pendingHandoffPid_ || pendingHandoffPid_ != static_cast<DWORD>(wParam)) return TRUE;
+					if (instance_.CanAcceptHandoff(std::exchange(pendingHandoffPid_, 0), lParam != 0)) BeginClose();
+					else {
+						choosingAction_ = false;
+						RefreshControls();
+					}
+					return TRUE;
 				case kInitialAction:
+					initialActionPending_ = false;
 					if (elevated_) SelectAction(static_cast<PanelAction>(wParam));
 					else AppendActivity({ L"未取得管理员权限", L"请重新选择要执行的操作。", true });
 					return TRUE;
@@ -249,7 +308,7 @@ namespace HugoLaunchTool {
 				}
 				elevated_ = WinUtils::IsCurrentProcessAdmin();
 				SetDlgItemTextW(window_, IDC_LAUNCH_UIACCESS, UiAccessStatus().c_str());
-				ShowStartupButton(QueryStartupRegistration());
+				RefreshStartupTask();
 				RefreshControls();
 				SetTimer(window_, kServiceTimer, kServiceRefreshMs, nullptr);
 				RefreshServiceStatus();
@@ -261,7 +320,9 @@ namespace HugoLaunchTool {
 				if (RegGetValueW(HKEY_CURRENT_USER, kSettingsKey, kBallPositionSetting, RRF_RT_REG_BINARY,
 					nullptr, &position, &bytes) == ERROR_SUCCESS && bytes == sizeof(position)) ballPosition_ = position;
 				CheckDlgButton(window_, IDC_LAUNCH_AUTO_BALL, autoBallEnabled_ ? BST_CHECKED : BST_UNCHECKED);
-				initialDisplayPending_ = autoBallEnabled_;
+			}
+
+			void StartLockDetection() {
 				SetTimer(window_, kLockTimer, 500, nullptr);
 				RefreshLockWindow();
 			}
@@ -424,6 +485,16 @@ namespace HugoLaunchTool {
 				return trayRegistered_;
 			}
 
+			void RetryInitialTray() {
+				if (EnsureTrayIcon()) hiddenToTray_ = true;
+				else if (GetTickCount64() < initialTrayDeadline_) return;
+
+				initialTrayDeadline_ = 0;
+				KillTimer(window_, kTrayStartupTimer);
+				if (!hiddenToTray_) ShowTrayFailure();
+				StartLockDetection();
+			}
+
 			void RefreshTrayTooltip() {
 				if (trayRegistered_ && !EnsureTrayIcon() && hiddenToTray_ && !closing_) ShowTrayFailure();
 			}
@@ -449,6 +520,38 @@ namespace HugoLaunchTool {
 				hiddenToTray_ = false;
 				ShowWindow(window_, IsIconic(window_) ? SW_RESTORE : SW_SHOW);
 				SetForegroundWindow(window_);
+			}
+
+			void ActivatePanel() {
+				if (initialDisplayPending_ || initialTrayDeadline_) preferLockPanel_ = true;
+				initialDisplayPending_ = false;
+				if (initialTrayDeadline_) {
+					initialTrayDeadline_ = 0;
+					KillTimer(window_, kTrayStartupTimer);
+					StartLockDetection();
+				}
+				RestorePanel();
+			}
+
+			DWORD_PTR AcceptHandoff(DWORD pid, LPARAM requestedAction) {
+				if (closing_ || choosingAction_ || initialActionPending_ || changingStartup_ || requestedAction < 0 ||
+					requestedAction > static_cast<LPARAM>(PanelAction::Start)) return 0;
+				const auto action = static_cast<PanelAction>(requestedAction);
+				const bool silent = action == PanelAction::None;
+				if (silent && elevated_ && QueryUiAccess().enabled) return 0;
+				if (!instance_.CanAcceptHandoff(pid, silent)) return 0;
+
+				if (active_ != PanelAction::None && (!silent || active_ != PanelAction::Monitor || stoppingMonitor_)) return 0;
+
+				const bool inLock = lockPresentation_ != LockPresentation::Normal;
+				DWORD_PTR state = PanelHandoffAccepted;
+				if (inLock ? normalWasTray_ : (hiddenToTray_ || initialTrayDeadline_)) state |= PanelHandoffFromTray;
+				if (lockPresentation_ == LockPresentation::Panel) state |= PanelHandoffLockExpanded;
+				if (active_ == PanelAction::Monitor) state |= PanelHandoffResumeMonitor;
+				if (!PostMessageW(window_, kFinishHandoff, pid, silent)) return 0;
+				pendingHandoffPid_ = pid;
+				choosingAction_ = true;
+				return state;
 			}
 
 			bool CanStopMonitor() const {
@@ -580,19 +683,17 @@ namespace HugoLaunchTool {
 				if (!elevated_) {
 					choosingAction_ = true;
 					RefreshControls();
-					const auto elevation = RequestAdministrator(button->argument, window_);
+					auto elevation = RequestElevatedPanel(window_, button->argument);
 					choosingAction_ = false;
-					if (elevation.status == ElevationStatus::Relaunched) {
+					if (!elevation.error) {
+						handoffRelease_ = std::move(elevation.release);
 						BeginClose();
 						return;
 					}
-					if (elevation.error) {
-						AppendActivity({ elevation.error->code == ERROR_CANCELLED ? L"已取消管理员授权" : L"管理员授权失败",
-							FormatOperationError(*elevation.error), true });
-						RefreshControls();
-						return;
-					}
-					elevated_ = true;
+					AppendActivity({ elevation.error == ERROR_CANCELLED ? L"已取消管理员授权" : L"管理员授权失败",
+						FormatOperationError({ OperationStage::RequestElevation, elevation.error }), true });
+					RefreshControls();
+					return;
 				}
 				StartAction(action);
 			}
@@ -750,6 +851,14 @@ namespace HugoLaunchTool {
 						lockWorker_.join();
 						if (update.lockObservation) ApplyLockObservation(*update.lockObservation);
 						break;
+					case UpdateKind::StartupTask:
+						startupWorker_.join();
+						changingStartup_ = false;
+						startupStatus_ = update.startupStatus.value_or(StartupStatus{
+							StartupState::Missing, OperationError{ OperationStage::ReadStartupRegistration, ERROR_UNHANDLED_EXCEPTION } });
+						RefreshStartupButton();
+						AppendActivity(update.message);
+						break;
 					}
 				}
 				TryClose();
@@ -794,7 +903,7 @@ namespace HugoLaunchTool {
 					const bool canRun = active_ == PanelAction::None || (monitoring && button.action != PanelAction::Kill);
 					EnableWindow(GetDlgItem(window_, button.id), canSelect && canRun);
 				}
-				EnableWindow(GetDlgItem(window_, IDC_LAUNCH_STARTUP), !closing_);
+				RefreshStartupButton();
 				EnableWindow(GetDlgItem(window_, IDC_LAUNCH_DIAGNOSE_WINDOWS), !closing_ && !diagnosticWorker_.joinable());
 				EnableWindow(GetDlgItem(window_, IDC_LAUNCH_AUTO_BALL), !closing_);
 				EnableWindow(GetDlgItem(window_, IDC_LAUNCH_REQUEST_UIACCESS), canSelect &&
@@ -819,37 +928,79 @@ namespace HugoLaunchTool {
 				SendMessageW(details, EM_SCROLLCARET, 0, 0);
 			}
 
-			void ShowStartupButton(const StartupStatus& status) const {
-				const wchar_t* label = L"开启开机自启动";
-				if (status.error) label = L"检查开机自启动";
-				else if (status.state == StartupState::Enabled) label = L"关闭开机自启动";
-				else if (status.state == StartupState::DifferentPath) label = L"更新开机自启路径";
+			void RefreshStartupButton() const {
+				const wchar_t* label = L"创建登录任务";
+				if (startupStatus_.error) label = L"检查登录任务";
+				else if (startupStatus_.legacyRun) label = L"迁移旧自启动";
+				else if (startupStatus_.state == StartupState::Disabled) label = L"启用登录任务";
+				else if (startupStatus_.state == StartupState::Enabled) label = L"关闭登录任务";
+				else if (startupStatus_.state == StartupState::Outdated) label = L"修复登录任务";
 				SetDlgItemTextW(window_, IDC_LAUNCH_STARTUP, label);
+				EnableWindow(GetDlgItem(window_, IDC_LAUNCH_STARTUP), !closing_ && !startupWorker_.joinable());
+			}
+
+			void RefreshStartupTask(std::optional<StartupChange> change = std::nullopt, bool report = false) {
+				if (closing_ || startupWorker_.joinable()) return;
+				try {
+					changingStartup_ = change.has_value();
+					startupWorker_ = std::jthread([this, change, report, previous = startupStatus_] {
+						try {
+							auto status = QueryStartupTask();
+							OperationMessage message;
+							if (status.error && (change || report)) {
+								message = { L"无法读取登录任务", FormatOperationError(*status.error), true };
+							}
+							else if (change && (status.state != previous.state || status.legacyRun != previous.legacyRun)) {
+								message = { L"登录任务状态已变化", L"请查看按钮上的最新状态后再试。", true };
+							}
+							else if (change) {
+								const auto error = RequestStartupChange(*change, window_);
+								status = QueryStartupTask();
+								if (error || status.error) {
+									message = { L"无法确认登录任务设置", FormatOperationError(error ? *error : *status.error), true };
+								}
+								else if (!status.legacyRun && (*change == StartupChange::Enable ? status.state == StartupState::Enabled
+									: (status.state == StartupState::Disabled || status.state == StartupState::Missing))) {
+									message = *change == StartupChange::Enable
+										? OperationMessage{ L"登录任务已开启", L"当前账户登录后将启动安装版并静默进入托盘。", false }
+										: OperationMessage{ L"登录任务已关闭", {}, false };
+								}
+								else message = { L"登录任务设置未生效", L"请检查当前配置后重试。", true };
+							}
+							Publish({ UpdateKind::StartupTask, std::move(message), std::nullopt, std::nullopt, status });
+						}
+						catch (const std::exception& error) {
+							Publish({ UpdateKind::StartupTask, ExceptionMessage(error), std::nullopt });
+						}
+					});
+				}
+				catch (const std::exception& error) {
+					changingStartup_ = false;
+					startupStatus_.error = OperationError{ OperationStage::ReadStartupRegistration, ERROR_NOT_ENOUGH_MEMORY };
+					AppendActivity(ExceptionMessage(error));
+				}
+				RefreshStartupButton();
 			}
 
 			void ToggleStartupRegistration() {
-				if (closing_ || choosingAction_) return;
-				const auto before = QueryStartupRegistration();
-				ShowStartupButton(before);
-				if (before.error) {
-					AppendActivity({ L"无法读取开机自启动", FormatOperationError(*before.error), true });
+				if (closing_ || choosingAction_ || startupWorker_.joinable()) return;
+				if (startupStatus_.error) {
+					RefreshStartupTask(std::nullopt, true);
 					return;
 				}
-				const bool enable = before.state != StartupState::Enabled;
-				const auto error = SetStartupRegistration(enable);
-				const auto after = QueryStartupRegistration();
-				ShowStartupButton(after);
-				if (error || after.error) {
-					AppendActivity({ L"无法确认开机自启动设置", FormatOperationError(error ? *error : *after.error), true });
-					return;
+				auto change = startupStatus_.state == StartupState::Enabled ? StartupChange::Disable : StartupChange::Enable;
+				if (startupStatus_.legacyRun || startupStatus_.state == StartupState::Outdated) {
+					choosingAction_ = true;
+					const int choice = MessageBoxW(window_,
+						startupStatus_.legacyRun
+							? L"检测到旧版自启动。选择「是」迁移并启用登录任务，选择「否」关闭本程序的登录自启动。"
+							: L"登录任务配置已过期。选择「是」修复并启用，选择「否」关闭任务。",
+						L"HugoLaunchTool", MB_YESNOCANCEL | MB_ICONQUESTION | MB_DEFBUTTON3);
+					choosingAction_ = false;
+					if (choice != IDYES && choice != IDNO) return;
+					change = choice == IDYES ? StartupChange::Enable : StartupChange::Disable;
 				}
-				if (after.state != (enable ? StartupState::Enabled : StartupState::Disabled)) {
-					AppendActivity({ L"开机自启动设置已变化", L"请确认当前设置后重试。", true });
-					return;
-				}
-				AppendActivity(enable
-					? OperationMessage{ L"已设置开机自启动", L"当前 Windows 用户登录后会打开 HugoLaunchTool 面板。", false }
-					: OperationMessage{ L"已关闭开机自启动", {}, false });
+				RefreshStartupTask(change);
 			}
 
 			void EnableUiAccess() {
@@ -859,9 +1010,13 @@ namespace HugoLaunchTool {
 				RefreshControls();
 				const std::wstring argument = active_ == PanelAction::Monitor ? L"--gui-monitor"
 					: lockPresentation_ != LockPresentation::Normal ? L"--gui-uiaccess" : L"--gui";
-				const auto result = RequestInstalledUiAccess(window_, argument);
+				auto result = RequestInstalledUiAccess(window_, argument);
 				choosingAction_ = false;
-				if (result.status == UiAccessLaunchStatus::Relaunched) { BeginClose(); return; }
+				if (result.status == UiAccessLaunchStatus::Relaunched) {
+					handoffRelease_ = std::move(result.release);
+					BeginClose();
+					return;
+				}
 				SetDlgItemTextW(window_, IDC_LAUNCH_UIACCESS, UiAccessStatus().c_str());
 				AppendActivity({ result.status == UiAccessLaunchStatus::AlreadyEnabled ? L"UIAccess 已启用" : L"UIAccess 获取未完成",
 					result.details + (result.error ? L"\r\nWindows 错误码 " + std::to_wstring(result.error) : L""), result.error != 0 });
@@ -902,20 +1057,25 @@ namespace HugoLaunchTool {
 				closing_ = true;
 				KillTimer(window_, kLockTimer);
 				KillTimer(window_, kTopmostTimer);
+				KillTimer(window_, kTrayStartupTimer);
 				ball_.Hide();
 				queued_ = PanelAction::None;
 				if (active_ == PanelAction::Monitor) StopMonitor();
 				else RefreshControls();
-				if (actionWorker_.joinable() || statusWorker_.joinable() || diagnosticWorker_.joinable() || lockWorker_.joinable()) {
+				if (actionWorker_.joinable() || statusWorker_.joinable() || diagnosticWorker_.joinable() || lockWorker_.joinable() ||
+					startupWorker_.joinable()) {
 					SetDlgItemTextW(window_, IDC_LAUNCH_SUMMARY, L"正在等待当前操作完成后退出…");
 				}
 				TryClose();
 			}
 
 			void TryClose() const {
-				if (closing_ && !actionWorker_.joinable() && !statusWorker_.joinable() && !diagnosticWorker_.joinable() && !lockWorker_.joinable()) DestroyWindow(window_);
+				if (closing_ && !actionWorker_.joinable() && !statusWorker_.joinable() && !diagnosticWorker_.joinable() &&
+					!lockWorker_.joinable() && !startupWorker_.joinable()) DestroyWindow(window_);
 			}
 
+			PanelInstance& instance_;
+			HandoffEvent handoffRelease_{ nullptr, CloseHandle };
 			HWND window_ = nullptr;
 			NOTIFYICONDATAW trayIcon_{};
 			UINT taskbarCreatedMessage_ = 0;
@@ -924,6 +1084,8 @@ namespace HugoLaunchTool {
 			RECT initialWindow_{};
 			std::array<RECT, kLayoutControls.size()> initialControls_{};
 			bool elevated_ = false;
+			bool initialActionPending_ = false;
+			DWORD pendingHandoffPid_ = 0;
 			bool trayRegistered_ = false;
 			bool trayVersion4_ = false;
 			bool hiddenToTray_ = false;
@@ -932,6 +1094,7 @@ namespace HugoLaunchTool {
 			bool monitorFailed_ = false;
 			bool choosingAction_ = false;
 			bool discardPendingStatus_ = false;
+			bool changingStartup_ = false;
 			PanelAction active_ = PanelAction::None;
 			PanelAction queued_ = PanelAction::None;
 			std::wstring history_;
@@ -942,6 +1105,8 @@ namespace HugoLaunchTool {
 			std::jthread statusWorker_;
 			std::jthread diagnosticWorker_;
 			std::jthread lockWorker_;
+			std::jthread startupWorker_;
+			StartupStatus startupStatus_;
 			FloatingBall ball_;
 			LockPresentation lockPresentation_ = LockPresentation::Normal;
 			std::optional<LockWindowTarget> lockTarget_;
@@ -951,30 +1116,46 @@ namespace HugoLaunchTool {
 			bool normalWasTray_ = false, normalWasVisible_ = true, normalWasTopmost_ = false;
 			bool changingPresentation_ = false, panelPlacementChanged_ = false;
 			int initialShowCommand_ = SW_SHOWNORMAL;
+			ULONGLONG initialTrayDeadline_ = 0;
 			ULONGLONG missingLockSince_ = 0;
 			DWORD lastLockError_ = ERROR_SUCCESS;
 		};
 	}
 
-	std::optional<PanelAction> ParsePanelCommand(std::wstring_view arguments) {
+	std::optional<PanelLaunchOptions> ParsePanelCommand(std::wstring_view arguments) {
 		constexpr std::wstring_view whitespace = L" \t\r\n";
 		const auto first = arguments.find_first_not_of(whitespace);
-		if (first == std::wstring_view::npos) return PanelAction::None;
+		if (first == std::wstring_view::npos) return PanelLaunchOptions{};
 		arguments = arguments.substr(first, arguments.find_last_not_of(whitespace) - first + 1);
 		if (arguments.size() >= 2 && arguments.front() == L'"' && arguments.back() == L'"') {
 			arguments.remove_prefix(1);
 			arguments.remove_suffix(1);
 		}
-		if (arguments == L"--gui" || arguments == L"--gui-uiaccess") return PanelAction::None;
+		if (arguments == L"--gui") return PanelLaunchOptions{};
+		if (arguments == L"--gui-uiaccess") return PanelLaunchOptions{ PanelAction::None, PanelLaunchMode::Normal, true };
+		if (arguments == L"--gui-tray") return PanelLaunchOptions{ PanelAction::None, PanelLaunchMode::Tray };
 		const auto button = std::ranges::find_if(kButtons,
 			[arguments](const ActionButton& entry) { return arguments == entry.argument; });
-		if (button != kButtons.end()) return button->action;
+		if (button != kButtons.end()) return PanelLaunchOptions{ button->action, PanelLaunchMode::Normal, true };
 		return std::nullopt;
 	}
 
-	int RunLaunchPanel(HINSTANCE instance, int showCommand, PanelAction initialAction, bool expandForLock) {
-		Panel panel;
-		return panel.Run(instance, showCommand, initialAction, expandForLock);
+	int RunLaunchPanel(HINSTANCE instance, int showCommand, PanelLaunchOptions launch, const PanelHandoff& handoff) {
+		PanelInstance ownership;
+		const DWORD error = ownership.Acquire(launch, handoff);
+		if (error == ERROR_ALREADY_EXISTS) return 0;
+		if (error) {
+			if (!handoff.previousPid) {
+				const auto message = L"无法打开 HugoLaunchTool 面板（Windows 错误码 " + std::to_wstring(error) + L"）";
+				MessageBoxW(nullptr, message.c_str(), L"HugoLaunchTool", MB_OK | MB_ICONERROR);
+			}
+			return static_cast<int>(error);
+		}
+		Panel panel(ownership);
+		const int result = panel.Run(instance, showCommand, launch);
+		ownership.Release();
+		panel.CompleteHandoff();
+		return result;
 	}
 
 }

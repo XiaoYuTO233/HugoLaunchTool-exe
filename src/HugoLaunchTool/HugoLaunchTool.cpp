@@ -26,6 +26,7 @@
 #include "LaunchOperations.h"
 #include "LaunchPanel.h"
 #include "LockWindowDetector.h"
+#include "StartupTask.h"
 #include "UiAccessLaunch.h"
 
 #include <cstdio>
@@ -86,6 +87,7 @@ void PrintHelp() {
 		<< L"  --kill, -kill       单次停止希沃进程（立即终止）\n"
 		<< L"  --restart, -restart 重启希沃相关进程\n"
 		<< L"  --diagnose-windows  单次窗口检测诊断（无需管理员权限）\n"
+		<< L"  --gui-tray          静默启动到系统托盘\n"
 		<< L"  --help, -h          显示此帮助\n"
 		<< L"无参数或使用 --gui 时打开图形面板\n";
 }
@@ -104,16 +106,19 @@ int WINAPI wWinMain(_In_ HINSTANCE hInstance,
 	_In_ int nShowCmd)
 {
 	wstring cmdLine = lpCmdLine ? lpCmdLine : L"";
+	if (const auto status = RunStartupTaskCommand(cmdLine)) return static_cast<int>(*status);
+	PanelHandoff panelHandoff;
+	if (const auto error = ParsePanelHandoff(cmdLine, panelHandoff)) return static_cast<int>(error);
 	if (const auto error = PrepareUiAccessHandoff(cmdLine)) {
 		const auto message = L"UIAccess 进程交接失败（Windows 错误码 " + std::to_wstring(error) + L"）";
 		MessageBoxW(nullptr, message.c_str(), L"HugoLaunchTool", MB_OK | MB_ICONWARNING);
 		return 1;
 	}
-	const auto panelAction = ParsePanelCommand(cmdLine);
+	const auto panelLaunch = ParsePanelCommand(cmdLine);
 	try {
-		if (panelAction) {
+		if (panelLaunch) {
 			EnableDpiAwareness();
-			return RunLaunchPanel(hInstance, nShowCmd, *panelAction, cmdLine == L"--gui-uiaccess");
+			return RunLaunchPanel(hInstance, nShowCmd, *panelLaunch, panelHandoff);
 		}
 		console.attach();
 		try {
@@ -154,7 +159,7 @@ int WINAPI wWinMain(_In_ HINSTANCE hInstance,
 			return PrintResult({ message, {}, true });
 		}
 		EnableDpiAwareness();
-		if (graphicalMonitor) return RunLaunchPanel(hInstance, nShowCmd, action);
+		if (graphicalMonitor) return RunLaunchPanel(hInstance, nShowCmd, { action, PanelLaunchMode::Normal, true }, panelHandoff);
 
 		const OperationLock operationLock;
 		if (operationLock.Error()) return PrintResult({ FormatOperationError(*operationLock.Error()), {}, true });
@@ -171,7 +176,7 @@ int WINAPI wWinMain(_In_ HINSTANCE hInstance,
 	}
 	catch (const exception& e) {
 		const auto message = L"致命错误：" + ConvertString<wstring>(e.what());
-		if (panelAction) MessageBoxW(nullptr, message.c_str(), L"HugoLaunchTool", MB_OK | MB_ICONERROR);
+		if (panelLaunch) MessageBoxW(nullptr, message.c_str(), L"HugoLaunchTool", MB_OK | MB_ICONERROR);
 		else wcerr << message << endl;
 		return 1;
 	}

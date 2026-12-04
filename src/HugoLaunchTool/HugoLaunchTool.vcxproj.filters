@@ -31,6 +31,8 @@
       <Filter>源文件</Filter>
     </ClCompile>
     <ClCompile Include="UiAccessLaunch.cpp"><Filter>源文件</Filter></ClCompile>
+    <ClCompile Include="PanelInstance.cpp"><Filter>源文件</Filter></ClCompile>
+    <ClCompile Include="StartupTask.cpp"><Filter>源文件</Filter></ClCompile>
     <ClCompile Include="FloatingBall.cpp"><Filter>源文件</Filter></ClCompile>
     <ClCompile Include="LockWindowDetector.cpp">
       <Filter>源文件</Filter>
@@ -65,6 +67,8 @@
       <Filter>头文件</Filter>
     </ClInclude>
     <ClInclude Include="UiAccessLaunch.h"><Filter>头文件</Filter></ClInclude>
+    <ClInclude Include="PanelInstance.h"><Filter>头文件</Filter></ClInclude>
+    <ClInclude Include="StartupTask.h"><Filter>头文件</Filter></ClInclude>
     <ClInclude Include="DpiContext.h"><Filter>头文件</Filter></ClInclude>
     <ClInclude Include="FloatingBall.h"><Filter>头文件</Filter></ClInclude>
     <ClInclude Include="LockWindowDetector.h">

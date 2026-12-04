@@ -19,8 +19,8 @@ namespace HugoLaunchTool {
 			case OperationStage::QueryServiceStatus: return L"查询希沃核心服务状态";
 			case OperationStage::WaitForService: return L"等待希沃核心服务进入运行状态";
 			case OperationStage::RequestElevation: return L"申请管理员权限";
-			case OperationStage::ReadStartupRegistration: return L"读取开机自启动设置";
-			case OperationStage::WriteStartupRegistration: return L"更新开机自启动设置";
+			case OperationStage::ReadStartupRegistration: return L"读取登录计划任务";
+			case OperationStage::WriteStartupRegistration: return L"更新登录计划任务";
 			}
 			return L"执行操作";
 		}
@@ -40,8 +40,21 @@ namespace HugoLaunchTool {
 		if (error.stage == OperationStage::RequestElevation && error.code == ERROR_CANCELLED) {
 			return L"已取消管理员授权" + code;
 		}
-		if (error.stage == OperationStage::WriteStartupRegistration && error.code == ERROR_FILENAME_EXCED_RANGE) {
-			return L"程序路径过长，无法设置开机自启动" + code + L"。请将程序移到路径较短的目录后重试。";
+		if (error.stage == OperationStage::WriteStartupRegistration) {
+			if (error.code == ERROR_CANCELLED) return L"已取消管理员授权" + code;
+			if (error.code == ERROR_INVALID_OWNER || error.code == ERROR_ELEVATION_REQUIRED) {
+				return L"登录任务需要当前账户的管理员授权" + code + L"。请使用同一管理员账户确认 UAC。";
+			}
+			if (error.code == ERROR_FILE_NOT_FOUND || error.code == ERROR_PATH_NOT_FOUND) {
+				return L"找不到 Program Files 中的 UIAccess 安装版" + code + L"。请先运行便捷安装包。";
+			}
+			if (error.code == ERROR_INVALID_DATA || error.code == ERROR_BAD_PATHNAME) {
+				return L"安装版的路径或 UIAccess 清单无效" + code + L"。请重新安装。";
+			}
+			if (error.code == static_cast<DWORD>(TRUST_E_NOSIGNATURE) || error.code == static_cast<DWORD>(CERT_E_UNTRUSTEDROOT) ||
+				error.code == static_cast<DWORD>(CERT_E_EXPIRED) || error.code == static_cast<DWORD>(TRUST_E_BAD_DIGEST)) {
+				return L"安装版的签名无效或不受信任" + code + L"。请重新安装。";
+			}
 		}
 		if (error.stage == OperationStage::WaitForService && error.code == ERROR_TIMEOUT) {
 			return L"等待希沃核心服务进入运行状态超时" + code;
