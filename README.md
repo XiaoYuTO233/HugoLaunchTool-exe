@@ -1,22 +1,20 @@
 # HugoLaunchTool
 
-[简体中文](README.zh-CN.md)
+[English](README.en.md)
 
-HugoLaunchTool is a Windows desktop panel for managing Seewo services and processes. It includes a command-line interface, a floating button for Seewo lock screens, and silent tray startup. The repository contains the C++ source, WinUtils dependencies, build script, and prebuilt x64 and Win32 downloads.
+HugoLaunchTool 是 Windows 上的希沃进程与服务管理工具，提供图形面板和命令行。它可以启动或重启希沃核心服务、单次结束指定进程，也可以由用户手动开启持续监控。检测到符合条件的「希沃管家」全屏窗口时，面板可通过悬浮球展开。运行状态和诊断结果显示在界面或控制台中，无需查找日志文件。
 
-Status and diagnostics stay in the current application or console window; no log files are written.
+## 下载
 
-## Download
-
-| Windows | Standalone EXE | Portable ZIP | One-click UIAccess installer |
+| Windows | 独立 EXE | 便携 ZIP | UIAccess 一键安装包 |
 | --- | --- | --- | --- |
 | x64 | [EXE](https://github.com/XiaoYuTO233/HugoLaunchTool-exe/raw/refs/heads/main/prebuilt/windows-x64/HugoLaunchTool.exe) | [ZIP](https://github.com/XiaoYuTO233/HugoLaunchTool-exe/raw/refs/heads/main/prebuilt/windows-x64/HugoLaunchTool-x64.zip) | [UIAccess ZIP](https://github.com/XiaoYuTO233/HugoLaunchTool-exe/raw/refs/heads/main/prebuilt/windows-x64/HugoLaunchTool-UIAccess-x64.zip) |
 | Win32 | [EXE](https://github.com/XiaoYuTO233/HugoLaunchTool-exe/raw/refs/heads/main/prebuilt/windows-win32/HugoLaunchTool.exe) | [ZIP](https://github.com/XiaoYuTO233/HugoLaunchTool-exe/raw/refs/heads/main/prebuilt/windows-win32/HugoLaunchTool-Win32.zip) | [UIAccess ZIP](https://github.com/XiaoYuTO233/HugoLaunchTool-exe/raw/refs/heads/main/prebuilt/windows-win32/HugoLaunchTool-UIAccess-Win32.zip) |
 
-Extract the UIAccess ZIP completely and double-click **双击安装.cmd**. After administrator approval and first-time local certificate consent, setup signs and installs the panel and login launcher, creates shortcuts, and opens the panel. When the initiating account also authorizes installation as an administrator, setup configures silent startup at login. Use `HugoLaunchTool.exe --gui-tray` for manual tray startup. [Installation guide](docs/HugoLaunchTool.md#uiaccess-获取与安装)
+完整解压 UIAccess ZIP 后双击「双击安装.cmd」，按提示确认管理员授权和首次本机证书信任。脚本会在本机签名并安装面板和登录启动器，创建快捷方式并打开面板。使用发起安装的同一管理员账户授权时，会为该账户配置登录后静默进入托盘。手动静默启动可用 `HugoLaunchTool.exe --gui-tray`。 [安装说明](docs/HugoLaunchTool.md#uiaccess-获取与安装)
 
-These downloads match the binaries and packages provided for acceptance. [x64 build record and SHA-256](prebuilt/windows-x64/BUILD.txt) · [Win32 build record and SHA-256](prebuilt/windows-win32/BUILD.txt) · [Acceptance record](ToDo.md#验收清单)
+下载文件与验收候选包中的程序和安装包一致。 [x64 构建记录与 SHA-256](prebuilt/windows-x64/BUILD.txt) · [Win32 构建记录与 SHA-256](prebuilt/windows-win32/BUILD.txt) · [验收记录](ToDo.md#验收清单)
 
-## Build
+## 构建和使用
 
-On Windows with Visual Studio 2022 Build Tools, MSVC v143, and a Windows SDK installed, run `build.ps1` from this directory. Use `-Platform Win32` for 32-bit builds and `-UIAccess` to build the installer. [Full documentation](docs/HugoLaunchTool.md)
+在安装了 Visual Studio 2022 或 Visual Studio Build Tools 2022、MSVC v143 与 Windows SDK 的 Windows 上，运行 `build.ps1` 构建 x64 版本。构建 32 位版本时加上 `-Platform Win32`，构建 UIAccess 安装包时加上 `-UIAccess`。 [完整使用说明](docs/HugoLaunchTool.md)
